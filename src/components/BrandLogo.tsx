@@ -1,4 +1,8 @@
 import React from 'react';
+import ftrIconLight from '../assets/ftr-icon.png';
+import ftrIconDark from '../assets/ftr-icon-dark.png';
+import ftrLogoFullLight from '../assets/ftr-logo-full.png';
+import ftrLogoFullDark from '../assets/ftr-logo-full-dark.png';
 
 interface BrandLogoProps {
   variant?: 'icon' | 'compact' | 'full';
@@ -18,14 +22,14 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     return (
       <div className={`inline-flex items-center shrink-0 ${className}`}>
         <img
-          src="/assets/ftr-logo-full.png"
+          src={ftrLogoFullLight}
           alt="FTR Soluções em Tecnologia"
           referrerPolicy="no-referrer"
           className={`${heightClass} w-auto object-contain ${forceLight ? 'block' : 'block dark:hidden'}`}
         />
         {!forceLight && (
           <img
-            src="/assets/ftr-logo-full-dark.png"
+            src={ftrLogoFullDark}
             alt="FTR Soluções em Tecnologia"
             referrerPolicy="no-referrer"
             className={`${heightClass} w-auto object-contain hidden dark:block`}
@@ -47,14 +51,14 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
       className={`${iconBoxClass} bg-white dark:bg-[#0c1f36] border border-slate-200/90 dark:border-cyan-400/20 flex items-center justify-center shadow-xs shrink-0`}
     >
       <img
-        src="/assets/ftr-icon.png"
+        src={ftrIconLight}
         alt="FTR Finance"
         referrerPolicy="no-referrer"
         className={`w-full h-full object-contain ${forceLight ? 'block' : 'block dark:hidden'}`}
       />
       {!forceLight && (
         <img
-          src="/assets/ftr-icon-dark.png"
+          src={ftrIconDark}
           alt="FTR Finance"
           referrerPolicy="no-referrer"
           className="w-full h-full object-contain hidden dark:block"

@@ -305,11 +305,31 @@ export default function App() {
         setAuthError('Acesso negado: somente o e-mail autorizado do Fernando tem permissão para entrar.');
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('popup-closed-by-user')) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      const msg = err instanceof Error ? err.message : String(err || '');
+      console.error('Google Sign-In error:', code, msg);
+
+      if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
         setAuthError('Login cancelado antes de concluir.');
+      } else if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
+        setAuthError('O navegador bloqueou a janela de login. Permita pop-ups para este site e tente novamente.');
+      } else if (code === 'auth/cancelled-popup-request') {
+        setAuthError('Outra tentativa de login já está aberta. Feche as janelas extras e tente novamente.');
+      } else if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+        setAuthError(
+          `Domínio não autorizado no Firebase Authentication (${window.location.hostname}). Adicione este domínio em Authentication > Configurações > Domínios autorizados.`
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        setAuthError('O login com Google está desativado no projeto Firebase.');
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError('Falha de conexão com o servidor de autenticação. Verifique sua internet e tente novamente.');
       } else {
-        setAuthError('Não foi possível entrar com sua conta Google. Tente novamente.');
+        setAuthError(
+          `Não foi possível entrar com sua conta Google${code ? ` (${code})` : ''}. Tente novamente.`
+        );
       }
     } finally {
       setIsSigningIn(false);
