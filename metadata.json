@@ -1,0 +1,8 @@
+{
+  "name": "FTR Finance",
+  "description": "Controle Financeiro Pessoal — Visão geral, gastos e entradas do dia, contas a pagar, contas e cartões com QR Code Pix, relatórios DRE e backup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

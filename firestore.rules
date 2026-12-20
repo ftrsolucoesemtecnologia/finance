@@ -1,0 +1,353 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalId(id) {
+      return id is string && id.size() <= 128 && id.matches('^(|[a-zA-Z0-9_\\-]+)$');
+    }
+
+    function isValidColor(color) {
+      return color is string && color.size() >= 4 && color.size() <= 20 && color.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidISODate(dateStr) {
+      return dateStr is string && dateStr.size() == 10 && dateStr.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'fernandobatistasena@gmail.com';
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function hasValidWorkspaceParent(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    function isValidUserWorkspace(data, userId) {
+      return data.keys().hasAll(['uid', 'isSeedData', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'isSeedData', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.isSeedData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccount(data, userId, accountId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'type', 'initialBalance', 'pixKey', 'color', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'type', 'initialBalance', 'pixKey', 'color', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == accountId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.type is string && data.type.size() >= 1 && data.type.size() <= 50
+        && data.initialBalance is number
+        && data.initialBalance >= -999999999 && data.initialBalance <= 999999999
+        && data.pixKey is string && data.pixKey.size() <= 140
+        && isValidColor(data.color)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCreditCard(data, userId, cardId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'limit', 'closingDay', 'dueDay', 'color', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'limit', 'closingDay', 'dueDay', 'color', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == cardId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.limit is number
+        && data.limit > 0 && data.limit <= 999999999
+        && data.closingDay is number
+        && data.closingDay >= 1 && data.closingDay <= 31
+        && data.dueDay is number
+        && data.dueDay >= 1 && data.dueDay <= 31
+        && isValidColor(data.color)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data, userId, categoryId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'type', 'icon', 'color', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'type', 'icon', 'color', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == categoryId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.type in ['expense', 'income']
+        && data.icon is string && data.icon.size() >= 1 && data.icon.size() <= 60 && data.icon.matches('^fa-[a-z0-9\\-]+$')
+        && isValidColor(data.color)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, userId, txId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'type', 'description', 'amount', 'date', 'categoryId',
+          'targetType', 'targetId', 'status', 'recurrenceTag', 'installmentGroupId',
+          'isInstallmentParent', 'isInstallmentChild', 'isTransfer', 'transferGroupId',
+          'transferRole', 'transferPeerAccountId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'type', 'description', 'amount', 'date', 'categoryId',
+          'targetType', 'targetId', 'status', 'recurrenceTag', 'installmentGroupId',
+          'isInstallmentParent', 'isInstallmentChild', 'isTransfer', 'transferGroupId',
+          'transferRole', 'transferPeerAccountId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == txId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.type in ['expense', 'income']
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 200
+        && data.amount is number && data.amount > 0 && data.amount <= 999999999
+        && isValidISODate(data.date)
+        && isValidOptionalId(data.categoryId)
+        && data.targetType in ['account', 'card']
+        && isValidId(data.targetId)
+        && data.status in ['paid', 'pending']
+        && data.recurrenceTag is string && data.recurrenceTag.size() <= 120
+        && isValidOptionalId(data.installmentGroupId)
+        && data.isInstallmentParent is bool
+        && data.isInstallmentChild is bool
+        && data.isTransfer is bool
+        && isValidOptionalId(data.transferGroupId)
+        && data.transferRole in ['', 'origin', 'destination']
+        && isValidOptionalId(data.transferPeerAccountId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasValidAttachmentParent(userId, attachmentId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/attachments/$(attachmentId))
+        && get(/databases/$(database)/documents/users/$(userId)/attachments/$(attachmentId)).data.ownerId == request.auth.uid;
+    }
+
+    function hasValidAttachmentParentAfter(userId, attachmentId) {
+      return existsAfter(/databases/$(database)/documents/users/$(userId)/attachments/$(attachmentId))
+        && getAfter(/databases/$(database)/documents/users/$(userId)/attachments/$(attachmentId)).data.ownerId == request.auth.uid;
+    }
+
+    function isValidAttachment(data, userId, attachmentId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'transactionId', 'kind', 'fileName',
+          'mimeType', 'sizeBytes', 'chunkCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'transactionId', 'kind', 'fileName',
+          'mimeType', 'sizeBytes', 'chunkCount', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == attachmentId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.transactionId)
+        && data.kind in ['bill', 'receipt']
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 120
+        && data.mimeType in ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif']
+        && data.sizeBytes is number && data.sizeBytes >= 1 && data.sizeBytes <= 5242880
+        && data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 12
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttachmentChunk(data, userId, attachmentId, chunkId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'attachmentId', 'index', 'data', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'attachmentId', 'index', 'data', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == chunkId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.attachmentId)
+        && data.attachmentId == attachmentId
+        && data.index is number && data.index >= 0 && data.index < 12
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 700000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserWorkspace(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserWorkspace(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isSeedData', 'updatedAt']);
+      allow delete: if false;
+
+      match /accounts/{accountId} {
+        allow get: if isValidId(userId) && isValidId(accountId) && isOwner(userId) && hasValidWorkspaceParent(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(accountId)
+          && isOwner(userId)
+          && isValidAccount(incoming(), userId, accountId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidWorkspaceParent(userId);
+        allow update: if isValidId(userId)
+          && isValidId(accountId)
+          && isOwner(userId)
+          && isValidAccount(incoming(), userId, accountId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'initialBalance', 'pixKey', 'color', 'updatedAt'])
+          && hasValidWorkspaceParent(userId);
+        allow delete: if isValidId(userId) && isValidId(accountId) && isOwner(userId) && hasValidWorkspaceParent(userId);
+      }
+
+      match /cards/{cardId} {
+        allow get: if isValidId(userId) && isValidId(cardId) && isOwner(userId) && hasValidWorkspaceParent(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(cardId)
+          && isOwner(userId)
+          && isValidCreditCard(incoming(), userId, cardId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidWorkspaceParent(userId);
+        allow update: if isValidId(userId)
+          && isValidId(cardId)
+          && isOwner(userId)
+          && isValidCreditCard(incoming(), userId, cardId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'limit', 'closingDay', 'dueDay', 'color', 'updatedAt'])
+          && hasValidWorkspaceParent(userId);
+        allow delete: if isValidId(userId) && isValidId(cardId) && isOwner(userId) && hasValidWorkspaceParent(userId);
+      }
+
+      match /categories/{categoryId} {
+        allow get: if isValidId(userId) && isValidId(categoryId) && isOwner(userId) && hasValidWorkspaceParent(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(categoryId)
+          && isOwner(userId)
+          && isValidCategory(incoming(), userId, categoryId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidWorkspaceParent(userId);
+        allow update: if isValidId(userId)
+          && isValidId(categoryId)
+          && isOwner(userId)
+          && isValidCategory(incoming(), userId, categoryId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'icon', 'color', 'updatedAt'])
+          && hasValidWorkspaceParent(userId);
+        allow delete: if isValidId(userId) && isValidId(categoryId) && isOwner(userId) && hasValidWorkspaceParent(userId);
+      }
+
+      match /transactions/{txId} {
+        allow get: if isValidId(userId) && isValidId(txId) && isOwner(userId) && hasValidWorkspaceParent(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(txId)
+          && isOwner(userId)
+          && isValidTransaction(incoming(), userId, txId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidWorkspaceParent(userId);
+        allow update: if isValidId(userId)
+          && isValidId(txId)
+          && isOwner(userId)
+          && isValidTransaction(incoming(), userId, txId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && hasValidWorkspaceParent(userId)
+          && (
+            (!existing().isTransfer && incoming().diff(existing()).affectedKeys().hasOnly(['type', 'description', 'amount', 'date', 'categoryId', 'targetType', 'targetId', 'status', 'updatedAt'])) ||
+            (!existing().isTransfer && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'targetType', 'targetId', 'date', 'updatedAt'])) ||
+            (existing().isTransfer && incoming().diff(existing()).affectedKeys().hasOnly(['description', 'amount', 'date', 'targetId', 'transferPeerAccountId', 'updatedAt']))
+          );
+        allow delete: if isValidId(userId) && isValidId(txId) && isOwner(userId) && hasValidWorkspaceParent(userId);
+      }
+
+      match /attachments/{attachmentId} {
+        allow get: if isValidId(userId) && isValidId(attachmentId) && isOwner(userId) && hasValidWorkspaceParent(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(attachmentId)
+          && isOwner(userId)
+          && isValidAttachment(incoming(), userId, attachmentId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidWorkspaceParent(userId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(attachmentId) && isOwner(userId) && hasValidWorkspaceParent(userId);
+
+        match /chunks/{chunkId} {
+          allow get: if isValidId(userId) && isValidId(attachmentId) && isValidId(chunkId) && isOwner(userId) && hasValidAttachmentParent(userId, attachmentId);
+          allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+          allow create: if isValidId(userId)
+            && isValidId(attachmentId)
+            && isValidId(chunkId)
+            && isOwner(userId)
+            && isValidAttachmentChunk(incoming(), userId, attachmentId, chunkId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && hasValidWorkspaceParent(userId)
+            && hasValidAttachmentParentAfter(userId, attachmentId);
+          allow update: if false;
+          allow delete: if isValidId(userId) && isValidId(attachmentId) && isValidId(chunkId) && isOwner(userId) && hasValidAttachmentParent(userId, attachmentId);
+        }
+      }
+    }
+  }
+}
