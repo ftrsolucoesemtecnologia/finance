@@ -1,8 +1,10 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   User,
 } from 'firebase/auth';
@@ -16,6 +18,7 @@ export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const ALLOWED_EMAIL = 'fernandobatistasena@gmail.com';
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 
 export function isAuthorizedUser(user: User | null): boolean {
   if (!user || !user.email || !user.emailVerified) return false;
@@ -25,6 +28,15 @@ export function isAuthorizedUser(user: User | null): boolean {
 export async function signInWithGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
+}
+
+export async function signInWithGoogleRedirect(): Promise<void> {
+  await signInWithRedirect(auth, googleProvider);
+}
+
+export async function consumeGoogleRedirectResult(): Promise<User | null> {
+  const result = await getRedirectResult(auth);
+  return result ? result.user : null;
 }
 
 export async function logoutUser(): Promise<void> {

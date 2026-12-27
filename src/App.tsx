@@ -5,7 +5,15 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { auth, isAuthorizedUser, logoutUser, signInWithGoogle } from './firebase';
+import {
+  auth,
+  consumeGoogleRedirectResult,
+  FIREBASE_PROJECT_ID,
+  isAuthorizedUser,
+  logoutUser,
+  signInWithGoogle,
+  signInWithGoogleRedirect,
+} from './firebase';
 import {
   Account,
   AppState,
@@ -109,6 +117,7 @@ export default function App() {
   const [cloudReady, setCloudReady] = useState<boolean>(false);
   const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
   const [, setFatalError] = useState<Error | null>(null);
 
   const [appState, setAppState] = useState<AppState>(EMPTY_APP_STATE);
@@ -179,8 +188,27 @@ export default function App() {
     localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'light');
   }, [isDark]);
 
-  // Listen to Firebase Auth state
+  // Listen to Firebase Auth state & complete redirect sign-in if returning from Google
   useEffect(() => {
+    void consumeGoogleRedirectResult()
+      .then((redirectUser) => {
+        if (redirectUser && !isAuthorizedUser(redirectUser)) {
+          void logoutUser();
+          setAuthErrorCode('auth/unauthorized-email');
+          setAuthError('Acesso negado: somente o e-mail autorizado do Fernando tem permissão para entrar.');
+        }
+      })
+      .catch((err: unknown) => {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        if (code && code !== 'auth/no-current-user') {
+          setAuthErrorCode(code);
+          setAuthError(`Não foi possível concluir o login por redirecionamento (${code}).`);
+        }
+      });
+
     const unsub = onAuthStateChanged(auth, (user) => {
       if (user && !isAuthorizedUser(user)) {
         void logoutUser();
@@ -188,6 +216,7 @@ export default function App() {
         setCloudReady(false);
         setAppState(EMPTY_APP_STATE);
         setAttachments([]);
+        setAuthErrorCode('auth/unauthorized-email');
         setAuthError('Acesso negado: somente o e-mail autorizado do Fernando tem permissão para entrar.');
         setAuthReady(true);
         return;
@@ -295,43 +324,92 @@ export default function App() {
     };
   }, [authReady, currentUser, showToast, surfaceFatalError]);
 
+  const mapAuthError = (err: unknown): { code: string; message: string } => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err || '');
+    console.error('Google Sign-In error:', code, msg);
+
+    if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
+      return {
+        code: 'auth/popup-closed-by-user',
+        message: 'A janela de login foi fechada antes de concluir. Tente novamente ou use o login por redirecionamento.',
+      };
+    }
+    if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
+      return {
+        code: 'auth/popup-blocked',
+        message: 'O navegador bloqueou a janela de login. Permita pop-ups para este site ou use o login por redirecionamento.',
+      };
+    }
+    if (code === 'auth/cancelled-popup-request') {
+      return {
+        code: 'auth/cancelled-popup-request',
+        message: 'Outra tentativa de login já está aberta. Feche as janelas extras e tente novamente.',
+      };
+    }
+    if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+      return {
+        code: 'auth/unauthorized-domain',
+        message: `O domínio atual ainda não está autorizado no Firebase Authentication (projeto ${FIREBASE_PROJECT_ID}). Adicione o domínio abaixo em Authentication → Configurações → Domínios autorizados.`,
+      };
+    }
+    if (code === 'auth/operation-not-allowed') {
+      return {
+        code: 'auth/operation-not-allowed',
+        message: 'O login com Google está desativado nas configurações de Authentication do projeto Firebase.',
+      };
+    }
+    if (code === 'auth/network-request-failed') {
+      return {
+        code: 'auth/network-request-failed',
+        message: 'Falha de conexão com o servidor de autenticação. Verifique sua internet e tente novamente.',
+      };
+    }
+    if (code === 'auth/invalid-api-key' || code === 'auth/app-not-authorized') {
+      return {
+        code,
+        message: `Configuração do Firebase inválida ou app não autorizado (${code}).`,
+      };
+    }
+    return {
+      code: code || 'auth/unknown',
+      message: `Não foi possível entrar com sua conta Google${code ? ` (${code})` : ''}. Tente novamente.`,
+    };
+  };
+
   const handleGoogleSignIn = async () => {
     setIsSigningIn(true);
     setAuthError(null);
+    setAuthErrorCode(null);
     try {
       const user = await signInWithGoogle();
       if (!isAuthorizedUser(user)) {
         await logoutUser();
+        setAuthErrorCode('auth/unauthorized-email');
         setAuthError('Acesso negado: somente o e-mail autorizado do Fernando tem permissão para entrar.');
       }
     } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code || '')
-          : '';
-      const msg = err instanceof Error ? err.message : String(err || '');
-      console.error('Google Sign-In error:', code, msg);
-
-      if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
-        setAuthError('Login cancelado antes de concluir.');
-      } else if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
-        setAuthError('O navegador bloqueou a janela de login. Permita pop-ups para este site e tente novamente.');
-      } else if (code === 'auth/cancelled-popup-request') {
-        setAuthError('Outra tentativa de login já está aberta. Feche as janelas extras e tente novamente.');
-      } else if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
-        setAuthError(
-          `Domínio não autorizado no Firebase Authentication (${window.location.hostname}). Adicione este domínio em Authentication > Configurações > Domínios autorizados.`
-        );
-      } else if (code === 'auth/operation-not-allowed') {
-        setAuthError('O login com Google está desativado no projeto Firebase.');
-      } else if (code === 'auth/network-request-failed') {
-        setAuthError('Falha de conexão com o servidor de autenticação. Verifique sua internet e tente novamente.');
-      } else {
-        setAuthError(
-          `Não foi possível entrar com sua conta Google${code ? ` (${code})` : ''}. Tente novamente.`
-        );
-      }
+      const mapped = mapAuthError(err);
+      setAuthErrorCode(mapped.code);
+      setAuthError(mapped.message);
     } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleGoogleRedirectSignIn = async () => {
+    setIsSigningIn(true);
+    setAuthError(null);
+    setAuthErrorCode(null);
+    try {
+      await signInWithGoogleRedirect();
+    } catch (err) {
+      const mapped = mapAuthError(err);
+      setAuthErrorCode(mapped.code);
+      setAuthError(mapped.message);
       setIsSigningIn(false);
     }
   };
@@ -818,8 +896,11 @@ export default function App() {
     return (
       <AuthScreen
         onSignIn={handleGoogleSignIn}
+        onSignInRedirect={handleGoogleRedirectSignIn}
         isSigningIn={isSigningIn}
         errorMsg={authError}
+        errorCode={authErrorCode}
+        firebaseProjectId={FIREBASE_PROJECT_ID}
         hasLocalDataToMigrate={hasLocalDataToMigrate}
         isDark={isDark}
         onToggleTheme={() => setIsDark((d) => !d)}
