@@ -22,6 +22,9 @@ export const VALIDATION_LIMITS = {
   ATTACHMENT_CHUNK_DATA_MAX: 700000,
   MAX_AMOUNT: 999999999,
   MIN_BALANCE: -999999999,
+  COMPANY_NAME_MAX: 100,
+  PERSON_NAME_MAX: 100,
+  EMAIL_MAX: 140,
 } as const;
 
 export function sanitizeId(raw: unknown, fallbackPrefix = 'id'): string {
@@ -273,6 +276,67 @@ export function sanitizeAttachmentChunkForCloud(
     attachmentId: sanitizeId(chunk.attachmentId, 'att'),
     index: Math.round(clampNumber(chunk.index, 0, VALIDATION_LIMITS.ATTACHMENT_MAX_CHUNKS - 1, 0)),
     data: String(chunk.data || '').slice(0, VALIDATION_LIMITS.ATTACHMENT_CHUNK_DATA_MAX),
+  };
+}
+
+export function sanitizeEmailForCloud(raw: unknown): string {
+  return String(raw || '').trim().toLowerCase().slice(0, VALIDATION_LIMITS.EMAIL_MAX);
+}
+
+export function sanitizeCompanyForCloud(input: {
+  id: string;
+  name: string;
+  ownerUid: string;
+  adminEmail: string;
+  adminName: string;
+  status: 'active' | 'suspended';
+  workspaceUid: string;
+  createdBy: string;
+}) {
+  return {
+    id: sanitizeId(input.id, 'comp'),
+    name: (String(input.name || 'Nova Empresa').trim() || 'Nova Empresa').slice(
+      0,
+      VALIDATION_LIMITS.COMPANY_NAME_MAX
+    ),
+    ownerUid: sanitizeOptionalId(input.ownerUid),
+    adminEmail: sanitizeEmailForCloud(input.adminEmail),
+    adminName: String(input.adminName || '').trim().slice(0, VALIDATION_LIMITS.PERSON_NAME_MAX),
+    status: input.status === 'suspended' ? ('suspended' as const) : ('active' as const),
+    workspaceUid: sanitizeId(input.workspaceUid, 'ws'),
+    createdBy: sanitizeId(input.createdBy, 'sys'),
+  };
+}
+
+export function sanitizeAuthorizedEmailForCloud(input: {
+  id: string;
+  email: string;
+  name: string;
+  companyId: string;
+  role: 'admin' | 'secondary';
+  status: 'active' | 'suspended';
+}) {
+  return {
+    id: sanitizeId(input.id, 'email'),
+    email: sanitizeEmailForCloud(input.email),
+    name: String(input.name || '').trim().slice(0, VALIDATION_LIMITS.PERSON_NAME_MAX),
+    companyId: sanitizeOptionalId(input.companyId),
+    role: input.role === 'admin' ? ('admin' as const) : ('secondary' as const),
+    status: input.status === 'suspended' ? ('suspended' as const) : ('active' as const),
+  };
+}
+
+export function sanitizePlatformAdminForCloud(input: {
+  id: string;
+  email: string;
+  name: string;
+  addedBy: string;
+}) {
+  return {
+    id: sanitizeId(input.id, 'adm'),
+    email: sanitizeEmailForCloud(input.email),
+    name: String(input.name || '').trim().slice(0, VALIDATION_LIMITS.PERSON_NAME_MAX),
+    addedBy: sanitizeEmailForCloud(input.addedBy),
   };
 }
 

@@ -26,6 +26,7 @@ const TAB_TITLES: Record<TabName, string> = {
   categories: 'Categorias',
   reports: 'Relatórios',
   backup: 'Exportar & Backup',
+  companies: 'Empresas & Acessos',
 };
 
 export const Header: React.FC<HeaderProps> = ({
@@ -73,52 +74,54 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       <div className="flex items-center gap-2 sm:gap-3">
-        <div className="flex items-center bg-slate-100 dark:bg-slate-800 rounded-xl p-1 border border-slate-200/70 dark:border-slate-700/70">
-          <button
-            id="prevMonthBtn"
-            type="button"
-            title="Mês Anterior"
-            onClick={onPrevMonth}
-            className="p-1.5 sm:px-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-colors"
-          >
-            <i className="fa-solid fa-chevron-left text-xs"></i>
-          </button>
-          <select
-            id="globalMonthSelect"
-            aria-label="Mês"
-            value={selectedMonth}
-            onChange={(e) => onChangeMonth(parseInt(e.target.value, 10))}
-            className="bg-transparent text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 px-1.5 py-1 focus:outline-none cursor-pointer"
-          >
-            {MONTH_NAMES_SHORT.map((label, idx) => (
-              <option key={label} value={idx} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">
-                {label}
-              </option>
-            ))}
-          </select>
-          <select
-            id="globalYearSelect"
-            aria-label="Ano"
-            value={selectedYear}
-            onChange={(e) => onChangeYear(parseInt(e.target.value, 10))}
-            className="bg-transparent text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 pr-1.5 py-1 focus:outline-none cursor-pointer"
-          >
-            {years.map((y) => (
-              <option key={y} value={y} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">
-                {y}
-              </option>
-            ))}
-          </select>
-          <button
-            id="nextMonthBtn"
-            type="button"
-            title="Próximo Mês"
-            onClick={onNextMonth}
-            className="p-1.5 sm:px-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-colors"
-          >
-            <i className="fa-solid fa-chevron-right text-xs"></i>
-          </button>
-        </div>
+        {currentTab !== 'companies' && (
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 rounded-xl p-1 border border-slate-200/70 dark:border-slate-700/70">
+            <button
+              id="prevMonthBtn"
+              type="button"
+              title="Mês Anterior"
+              onClick={onPrevMonth}
+              className="p-1.5 sm:px-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-colors"
+            >
+              <i className="fa-solid fa-chevron-left text-xs"></i>
+            </button>
+            <select
+              id="globalMonthSelect"
+              aria-label="Mês"
+              value={selectedMonth}
+              onChange={(e) => onChangeMonth(parseInt(e.target.value, 10))}
+              className="bg-transparent text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 px-1.5 py-1 focus:outline-none cursor-pointer"
+            >
+              {MONTH_NAMES_SHORT.map((label, idx) => (
+                <option key={label} value={idx} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">
+                  {label}
+                </option>
+              ))}
+            </select>
+            <select
+              id="globalYearSelect"
+              aria-label="Ano"
+              value={selectedYear}
+              onChange={(e) => onChangeYear(parseInt(e.target.value, 10))}
+              className="bg-transparent text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 pr-1.5 py-1 focus:outline-none cursor-pointer"
+            >
+              {years.map((y) => (
+                <option key={y} value={y} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">
+                  {y}
+                </option>
+              ))}
+            </select>
+            <button
+              id="nextMonthBtn"
+              type="button"
+              title="Próximo Mês"
+              onClick={onNextMonth}
+              className="p-1.5 sm:px-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-colors"
+            >
+              <i className="fa-solid fa-chevron-right text-xs"></i>
+            </button>
+          </div>
+        )}
 
         {showQuickAdd && (
           <button

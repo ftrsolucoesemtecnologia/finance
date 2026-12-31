@@ -7,7 +7,8 @@ export type TabName =
   | 'transfers'
   | 'categories'
   | 'reports'
-  | 'backup';
+  | 'backup'
+  | 'companies';
 
 export type TransactionType = 'expense' | 'income';
 export type TransactionStatus = 'paid' | 'pending';
@@ -98,5 +99,38 @@ export interface PreparedAttachmentDraft {
   mimeType: string;
   sizeBytes: number;
   chunks: string[];
+}
+
+export type AccessStatus = 'active' | 'suspended';
+export type WorkspaceAccessRole = 'admin' | 'secondary';
+
+export interface CompanyRecord {
+  id: string;
+  name: string;
+  ownerUid: string;
+  adminEmail: string;
+  adminName: string;
+  status: AccessStatus;
+  workspaceUid: string;
+  createdBy: string;
+  createdAtMs: number;
+}
+
+export interface AuthorizedEmailRecord {
+  id: string;
+  email: string;
+  name: string;
+  companyId: string;
+  role: WorkspaceAccessRole;
+  status: AccessStatus;
+  createdAtMs: number;
+}
+
+export interface PlatformAdminRecord {
+  id: string;
+  email: string;
+  name: string;
+  addedBy: string;
+  createdAtMs: number;
 }
 

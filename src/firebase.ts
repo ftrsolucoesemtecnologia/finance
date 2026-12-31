@@ -17,15 +17,29 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const MASTER_EMAILS = [
+export const BOOTSTRAP_MASTER_EMAILS = [
   'ftrsolucoesemtecnologia@gmail.com',
-  'fernandobatistasena@gmail.com',
 ] as const;
+export const MASTER_EMAILS = BOOTSTRAP_MASTER_EMAILS;
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 
-export function isMasterUser(user: User | null): boolean {
+export function normalizeEmail(email: string | null | undefined): string {
+  return String(email || '').trim().toLowerCase();
+}
+
+export function emailToDocId(email: string): string {
+  return normalizeEmail(email)
+    .replace(/[^a-z0-9]/g, '_')
+    .slice(0, 128);
+}
+
+export function isBootstrapMasterUser(user: User | null): boolean {
   if (!user || !user.email || !user.emailVerified) return false;
-  return (MASTER_EMAILS as readonly string[]).includes(user.email.trim().toLowerCase());
+  return (BOOTSTRAP_MASTER_EMAILS as readonly string[]).includes(normalizeEmail(user.email));
+}
+
+export function isMasterUser(user: User | null): boolean {
+  return isBootstrapMasterUser(user);
 }
 
 export function isAuthorizedUser(user: User | null): boolean {

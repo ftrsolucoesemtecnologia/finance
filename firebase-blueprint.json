@@ -408,6 +408,54 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "Company": {
+      "title": "Company",
+      "description": "Isolated client company workspace metadata managed by Masters or auto-created on first Google login.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^(|[a-zA-Z0-9_\\-]+)$" },
+        "adminEmail": { "type": "string", "maxLength": 140 },
+        "adminName": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "workspaceUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "ownerUid", "adminEmail", "adminName", "status", "workspaceUid", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AuthorizedEmail": {
+      "title": "AuthorizedEmail",
+      "description": "Links a Google/Gmail address to a company workspace with an access role and status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "name": { "type": "string", "maxLength": 100 },
+        "companyId": { "type": "string", "maxLength": 128, "pattern": "^(|[a-zA-Z0-9_\\-]+)$" },
+        "role": { "type": "string", "enum": ["admin", "secondary"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "name", "companyId", "role", "status", "createdAt", "updatedAt"]
+    },
+    "PlatformAdmin": {
+      "title": "PlatformAdmin",
+      "description": "Delegated platform Master administrator record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "name": { "type": "string", "maxLength": 100 },
+        "addedBy": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "name", "addedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -438,6 +486,18 @@
     "/users/{userId}/attachments/{attachmentId}/chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/AttachmentChunk" },
       "description": "Chunked base64 payload for each attached file."
+    },
+    "/companies/{companyId}": {
+      "schema": { "$ref": "#/entities/Company" },
+      "description": "Isolated client company records managed by platform Masters or auto-onboarded users."
+    },
+    "/authorized_emails/{emailId}": {
+      "schema": { "$ref": "#/entities/AuthorizedEmail" },
+      "description": "Google/Gmail access mappings linking users to isolated company workspaces."
+    },
+    "/platform_admins/{adminId}": {
+      "schema": { "$ref": "#/entities/PlatformAdmin" },
+      "description": "Delegated platform Master accounts."
     }
   }
 }

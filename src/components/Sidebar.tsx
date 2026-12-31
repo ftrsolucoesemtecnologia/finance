@@ -113,6 +113,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <i className="fa-solid fa-file-export w-5 text-center"></i>
               <span>Exportar & Backup</span>
             </button>
+            {isMaster && (
+              <button
+                type="button"
+                onClick={() => onSelectTab('companies')}
+                className={
+                  currentTab === 'companies'
+                    ? 'nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-semibold transition-all bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300'
+                    : 'nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium text-indigo-600/90 dark:text-indigo-300/90 hover:bg-indigo-50/70 dark:hover:bg-indigo-500/10 transition-all'
+                }
+              >
+                <i className="fa-solid fa-building-shield w-5 text-center"></i>
+                <span>Empresas &amp; Acessos</span>
+              </button>
+            )}
           </nav>
         </div>
 

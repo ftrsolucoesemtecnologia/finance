@@ -21,6 +21,10 @@ service cloud.firestore {
       return dateStr is string && dateStr.size() == 10 && dateStr.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
+    function emailDocId(email) {
+      return email.lower().replace('[^a-z0-9]', '_');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -40,12 +44,21 @@ service cloud.firestore {
         && request.auth.token.email.size() > 0;
     }
 
-    function isMaster() {
+    function isBootstrapMaster() {
       return isVerifiedUser()
         && request.auth.token.email.lower() in [
-          'ftrsolucoesemtecnologia@gmail.com',
-          'fernandobatistasena@gmail.com'
+          'ftrsolucoesemtecnologia@gmail.com'
         ];
+    }
+
+    function isDelegatedMaster() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/platform_admins/$(emailDocId(request.auth.token.email)))
+        && get(/databases/$(database)/documents/platform_admins/$(emailDocId(request.auth.token.email))).data.email.lower() == request.auth.token.email.lower();
+    }
+
+    function isMaster() {
+      return isBootstrapMaster() || isDelegatedMaster();
     }
 
     function isOwner(userId) {
@@ -54,6 +67,20 @@ service cloud.firestore {
 
     function isOwnerOrMaster(userId) {
       return isOwner(userId) || isMaster();
+    }
+
+    function isLinkedCompanyMember(userId) {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/authorized_emails/$(emailDocId(request.auth.token.email)))
+        && get(/databases/$(database)/documents/authorized_emails/$(emailDocId(request.auth.token.email))).data.status == 'active'
+        && get(/databases/$(database)/documents/authorized_emails/$(emailDocId(request.auth.token.email))).data.companyId != ''
+        && exists(/databases/$(database)/documents/companies/$(get(/databases/$(database)/documents/authorized_emails/$(emailDocId(request.auth.token.email))).data.companyId))
+        && get(/databases/$(database)/documents/companies/$(get(/databases/$(database)/documents/authorized_emails/$(emailDocId(request.auth.token.email))).data.companyId)).data.status == 'active'
+        && get(/databases/$(database)/documents/companies/$(get(/databases/$(database)/documents/authorized_emails/$(emailDocId(request.auth.token.email))).data.companyId)).data.workspaceUid == userId;
+    }
+
+    function canAccessWorkspace(userId) {
+      return isOwnerOrMaster(userId) || isLinkedCompanyMember(userId);
     }
 
     function hasValidWorkspaceParent(userId) {
@@ -66,8 +93,50 @@ service cloud.firestore {
         && data.keys().hasOnly(['uid', 'isSeedData', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.uid == userId
-        && (data.uid == request.auth.uid || isMaster())
+        && (data.uid == request.auth.uid || isMaster() || isLinkedCompanyMember(userId))
         && data.isSeedData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCompany(data, companyId) {
+      return data.keys().hasAll(['id', 'name', 'ownerUid', 'adminEmail', 'adminName', 'status', 'workspaceUid', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'ownerUid', 'adminEmail', 'adminName', 'status', 'workspaceUid', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == companyId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && isValidOptionalId(data.ownerUid)
+        && data.adminEmail is string && data.adminEmail.size() <= 140
+        && data.adminName is string && data.adminName.size() <= 100
+        && data.status in ['active', 'suspended']
+        && isValidId(data.workspaceUid)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuthorizedEmail(data, emailId) {
+      return data.keys().hasAll(['id', 'email', 'name', 'companyId', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'email', 'name', 'companyId', 'role', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == emailId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 140
+        && data.name is string && data.name.size() <= 100
+        && isValidOptionalId(data.companyId)
+        && data.role in ['admin', 'secondary']
+        && data.status in ['active', 'suspended']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformAdmin(data, adminId) {
+      return data.keys().hasAll(['id', 'email', 'name', 'addedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'email', 'name', 'addedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == adminId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 140
+        && data.name is string && data.name.size() <= 100
+        && data.addedBy is string && data.addedBy.size() >= 3 && data.addedBy.size() <= 140
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -79,7 +148,7 @@ service cloud.firestore {
         && data.id == accountId
         && isValidId(data.ownerId)
         && data.ownerId == userId
-        && (data.ownerId == request.auth.uid || isMaster())
+        && (data.ownerId == request.auth.uid || isMaster() || isLinkedCompanyMember(userId))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.type is string && data.type.size() >= 1 && data.type.size() <= 50
         && data.initialBalance is number
@@ -97,7 +166,7 @@ service cloud.firestore {
         && data.id == cardId
         && isValidId(data.ownerId)
         && data.ownerId == userId
-        && (data.ownerId == request.auth.uid || isMaster())
+        && (data.ownerId == request.auth.uid || isMaster() || isLinkedCompanyMember(userId))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.limit is number
         && data.limit > 0 && data.limit <= 999999999
@@ -117,7 +186,7 @@ service cloud.firestore {
         && data.id == categoryId
         && isValidId(data.ownerId)
         && data.ownerId == userId
-        && (data.ownerId == request.auth.uid || isMaster())
+        && (data.ownerId == request.auth.uid || isMaster() || isLinkedCompanyMember(userId))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
         && data.type in ['expense', 'income']
         && data.icon is string && data.icon.size() >= 1 && data.icon.size() <= 60 && data.icon.matches('^fa-[a-z0-9\\-]+$')
@@ -143,7 +212,7 @@ service cloud.firestore {
         && data.id == txId
         && isValidId(data.ownerId)
         && data.ownerId == userId
-        && (data.ownerId == request.auth.uid || isMaster())
+        && (data.ownerId == request.auth.uid || isMaster() || isLinkedCompanyMember(userId))
         && data.type in ['expense', 'income']
         && data.description is string && data.description.size() >= 1 && data.description.size() <= 200
         && data.amount is number && data.amount > 0 && data.amount <= 999999999
@@ -187,7 +256,7 @@ service cloud.firestore {
         && data.id == attachmentId
         && isValidId(data.ownerId)
         && data.ownerId == userId
-        && (data.ownerId == request.auth.uid || isMaster())
+        && (data.ownerId == request.auth.uid || isMaster() || isLinkedCompanyMember(userId))
         && isValidId(data.transactionId)
         && data.kind in ['bill', 'receipt']
         && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 120
@@ -209,7 +278,7 @@ service cloud.firestore {
         && data.id == chunkId
         && isValidId(data.ownerId)
         && data.ownerId == userId
-        && (data.ownerId == request.auth.uid || isMaster())
+        && (data.ownerId == request.auth.uid || isMaster() || isLinkedCompanyMember(userId))
         && isValidId(data.attachmentId)
         && data.attachmentId == attachmentId
         && data.index is number && data.index >= 0 && data.index < 12
@@ -218,16 +287,96 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    match /platform_admins/{adminId} {
+      allow get: if isValidId(adminId) && (isMaster() || (isVerifiedUser() && adminId == emailDocId(request.auth.token.email)));
+      allow list: if isMaster() && existing().email is string;
+      allow create: if isValidId(adminId)
+        && isMaster()
+        && isValidPlatformAdmin(incoming(), adminId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(adminId) && isMaster();
+    }
+
+    match /companies/{companyId} {
+      allow get: if isValidId(companyId) && (
+        isMaster()
+        || (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+        || (
+          isVerifiedUser()
+          && exists(/databases/$(database)/documents/authorized_emails/$(emailDocId(request.auth.token.email)))
+          && get(/databases/$(database)/documents/authorized_emails/$(emailDocId(request.auth.token.email))).data.companyId == companyId
+        )
+      );
+      allow list: if isMaster() && existing().id is string;
+      allow create: if isValidId(companyId)
+        && isValidCompany(incoming(), companyId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isMaster()
+          || (
+            isVerifiedUser()
+            && companyId == request.auth.uid
+            && incoming().ownerUid == request.auth.uid
+            && incoming().workspaceUid == request.auth.uid
+            && incoming().createdBy == request.auth.uid
+            && incoming().adminEmail.lower() == request.auth.token.email.lower()
+            && incoming().status == 'active'
+          )
+        );
+      allow update: if isValidId(companyId)
+        && isMaster()
+        && isValidCompany(incoming(), companyId)
+        && incoming().id == existing().id
+        && incoming().workspaceUid == existing().workspaceUid
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'ownerUid', 'adminEmail', 'adminName', 'status', 'updatedAt']);
+      allow delete: if isValidId(companyId) && isMaster();
+    }
+
+    match /authorized_emails/{emailId} {
+      allow get: if isValidId(emailId) && (isMaster() || (isVerifiedUser() && emailId == emailDocId(request.auth.token.email)));
+      allow list: if isMaster() && existing().email is string;
+      allow create: if isValidId(emailId)
+        && isValidAuthorizedEmail(incoming(), emailId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isMaster()
+          || (
+            isVerifiedUser()
+            && emailId == emailDocId(request.auth.token.email)
+            && incoming().email.lower() == request.auth.token.email.lower()
+            && incoming().companyId == request.auth.uid
+            && incoming().role == 'admin'
+            && incoming().status == 'active'
+          )
+        );
+      allow update: if isValidId(emailId)
+        && isMaster()
+        && isValidAuthorizedEmail(incoming(), emailId)
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'companyId', 'role', 'status', 'updatedAt']);
+      allow delete: if isValidId(emailId) && isMaster();
+    }
+
     match /users/{userId} {
-      allow get: if isValidId(userId) && isOwnerOrMaster(userId);
+      allow get: if isValidId(userId) && canAccessWorkspace(userId);
       allow list: if isMaster() && existing().uid is string;
       allow create: if isValidId(userId)
-        && isOwnerOrMaster(userId)
+        && canAccessWorkspace(userId)
         && isValidUserWorkspace(incoming(), userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId)
-        && isOwnerOrMaster(userId)
+        && canAccessWorkspace(userId)
         && isValidUserWorkspace(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
@@ -236,18 +385,20 @@ service cloud.firestore {
       allow delete: if false;
 
       match /accounts/{accountId} {
-        allow get: if isValidId(userId) && isValidId(accountId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
-        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || (isMaster() && existing().ownerId == userId);
+        allow get: if isValidId(userId) && isValidId(accountId) && canAccessWorkspace(userId) && hasValidWorkspaceParent(userId);
+        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid)
+          || (isMaster() && existing().ownerId == userId)
+          || (isLinkedCompanyMember(userId) && existing().ownerId == userId);
         allow create: if isValidId(userId)
           && isValidId(accountId)
-          && isOwnerOrMaster(userId)
+          && canAccessWorkspace(userId)
           && isValidAccount(incoming(), userId, accountId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidWorkspaceParent(userId);
         allow update: if isValidId(userId)
           && isValidId(accountId)
-          && isOwnerOrMaster(userId)
+          && canAccessWorkspace(userId)
           && isValidAccount(incoming(), userId, accountId)
           && incoming().id == existing().id
           && incoming().ownerId == existing().ownerId
@@ -255,22 +406,24 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'initialBalance', 'pixKey', 'color', 'updatedAt'])
           && hasValidWorkspaceParent(userId);
-        allow delete: if isValidId(userId) && isValidId(accountId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
+        allow delete: if isValidId(userId) && isValidId(accountId) && canAccessWorkspace(userId) && hasValidWorkspaceParent(userId);
       }
 
       match /cards/{cardId} {
-        allow get: if isValidId(userId) && isValidId(cardId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
-        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || (isMaster() && existing().ownerId == userId);
+        allow get: if isValidId(userId) && isValidId(cardId) && canAccessWorkspace(userId) && hasValidWorkspaceParent(userId);
+        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid)
+          || (isMaster() && existing().ownerId == userId)
+          || (isLinkedCompanyMember(userId) && existing().ownerId == userId);
         allow create: if isValidId(userId)
           && isValidId(cardId)
-          && isOwnerOrMaster(userId)
+          && canAccessWorkspace(userId)
           && isValidCreditCard(incoming(), userId, cardId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidWorkspaceParent(userId);
         allow update: if isValidId(userId)
           && isValidId(cardId)
-          && isOwnerOrMaster(userId)
+          && canAccessWorkspace(userId)
           && isValidCreditCard(incoming(), userId, cardId)
           && incoming().id == existing().id
           && incoming().ownerId == existing().ownerId
@@ -278,22 +431,24 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'limit', 'closingDay', 'dueDay', 'color', 'updatedAt'])
           && hasValidWorkspaceParent(userId);
-        allow delete: if isValidId(userId) && isValidId(cardId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
+        allow delete: if isValidId(userId) && isValidId(cardId) && canAccessWorkspace(userId) && hasValidWorkspaceParent(userId);
       }
 
       match /categories/{categoryId} {
-        allow get: if isValidId(userId) && isValidId(categoryId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
-        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || (isMaster() && existing().ownerId == userId);
+        allow get: if isValidId(userId) && isValidId(categoryId) && canAccessWorkspace(userId) && hasValidWorkspaceParent(userId);
+        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid)
+          || (isMaster() && existing().ownerId == userId)
+          || (isLinkedCompanyMember(userId) && existing().ownerId == userId);
         allow create: if isValidId(userId)
           && isValidId(categoryId)
-          && isOwnerOrMaster(userId)
+          && canAccessWorkspace(userId)
           && isValidCategory(incoming(), userId, categoryId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidWorkspaceParent(userId);
         allow update: if isValidId(userId)
           && isValidId(categoryId)
-          && isOwnerOrMaster(userId)
+          && canAccessWorkspace(userId)
           && isValidCategory(incoming(), userId, categoryId)
           && incoming().id == existing().id
           && incoming().ownerId == existing().ownerId
@@ -301,22 +456,24 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'icon', 'color', 'updatedAt'])
           && hasValidWorkspaceParent(userId);
-        allow delete: if isValidId(userId) && isValidId(categoryId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
+        allow delete: if isValidId(userId) && isValidId(categoryId) && canAccessWorkspace(userId) && hasValidWorkspaceParent(userId);
       }
 
       match /transactions/{txId} {
-        allow get: if isValidId(userId) && isValidId(txId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
-        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || (isMaster() && existing().ownerId == userId);
+        allow get: if isValidId(userId) && isValidId(txId) && canAccessWorkspace(userId) && hasValidWorkspaceParent(userId);
+        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid)
+          || (isMaster() && existing().ownerId == userId)
+          || (isLinkedCompanyMember(userId) && existing().ownerId == userId);
         allow create: if isValidId(userId)
           && isValidId(txId)
-          && isOwnerOrMaster(userId)
+          && canAccessWorkspace(userId)
           && isValidTransaction(incoming(), userId, txId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidWorkspaceParent(userId);
         allow update: if isValidId(userId)
           && isValidId(txId)
-          && isOwnerOrMaster(userId)
+          && canAccessWorkspace(userId)
           && isValidTransaction(incoming(), userId, txId)
           && incoming().id == existing().id
           && incoming().ownerId == existing().ownerId
@@ -328,36 +485,40 @@ service cloud.firestore {
             (!existing().isTransfer && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'targetType', 'targetId', 'date', 'updatedAt'])) ||
             (existing().isTransfer && incoming().diff(existing()).affectedKeys().hasOnly(['description', 'amount', 'date', 'targetId', 'transferPeerAccountId', 'updatedAt']))
           );
-        allow delete: if isValidId(userId) && isValidId(txId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
+        allow delete: if isValidId(userId) && isValidId(txId) && canAccessWorkspace(userId) && hasValidWorkspaceParent(userId);
       }
 
       match /attachments/{attachmentId} {
-        allow get: if isValidId(userId) && isValidId(attachmentId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
-        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || (isMaster() && existing().ownerId == userId);
+        allow get: if isValidId(userId) && isValidId(attachmentId) && canAccessWorkspace(userId) && hasValidWorkspaceParent(userId);
+        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid)
+          || (isMaster() && existing().ownerId == userId)
+          || (isLinkedCompanyMember(userId) && existing().ownerId == userId);
         allow create: if isValidId(userId)
           && isValidId(attachmentId)
-          && isOwnerOrMaster(userId)
+          && canAccessWorkspace(userId)
           && isValidAttachment(incoming(), userId, attachmentId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidWorkspaceParent(userId);
         allow update: if false;
-        allow delete: if isValidId(userId) && isValidId(attachmentId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
+        allow delete: if isValidId(userId) && isValidId(attachmentId) && canAccessWorkspace(userId) && hasValidWorkspaceParent(userId);
 
         match /chunks/{chunkId} {
-          allow get: if isValidId(userId) && isValidId(attachmentId) && isValidId(chunkId) && isOwnerOrMaster(userId) && hasValidAttachmentParent(userId, attachmentId);
-          allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || (isMaster() && existing().ownerId == userId);
+          allow get: if isValidId(userId) && isValidId(attachmentId) && isValidId(chunkId) && canAccessWorkspace(userId) && hasValidAttachmentParent(userId, attachmentId);
+          allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid)
+            || (isMaster() && existing().ownerId == userId)
+            || (isLinkedCompanyMember(userId) && existing().ownerId == userId);
           allow create: if isValidId(userId)
             && isValidId(attachmentId)
             && isValidId(chunkId)
-            && isOwnerOrMaster(userId)
+            && canAccessWorkspace(userId)
             && isValidAttachmentChunk(incoming(), userId, attachmentId, chunkId)
             && incoming().createdAt == request.time
             && incoming().updatedAt == request.time
             && hasValidWorkspaceParent(userId)
             && hasValidAttachmentParentAfter(userId, attachmentId);
           allow update: if false;
-          allow delete: if isValidId(userId) && isValidId(attachmentId) && isValidId(chunkId) && isOwnerOrMaster(userId) && hasValidAttachmentParent(userId, attachmentId);
+          allow delete: if isValidId(userId) && isValidId(attachmentId) && isValidId(chunkId) && canAccessWorkspace(userId) && hasValidAttachmentParent(userId, attachmentId);
         }
       }
     }

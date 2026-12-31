@@ -10,22 +10,27 @@ import {
   consumeGoogleRedirectResult,
   FIREBASE_PROJECT_ID,
   isAuthorizedUser,
-  isMasterUser,
+  isBootstrapMasterUser,
   logoutUser,
+  normalizeEmail,
   signInWithGoogle,
   signInWithGoogleRedirect,
 } from './firebase';
 import {
   Account,
   AppState,
+  AuthorizedEmailRecord,
   Category,
+  CompanyRecord,
   ConfirmState,
   CreditCard,
   PayableAttachmentMeta,
+  PlatformAdminRecord,
   PreparedAttachmentDraft,
   TabName,
   ToastItem,
   Transaction,
+  WorkspaceAccessRole,
 } from './types';
 import { getCardInvoiceAttachmentKey } from './utils/attachments';
 import {
@@ -42,29 +47,43 @@ import {
 } from './utils/finance';
 import { createSeedData } from './utils/seedData';
 import {
+  addPlatformAdmin,
+  checkIsDelegatedMaster,
   clearSeedInCloud,
+  createCompanyWithWorkspace,
   createTransactionsInCloud,
   deleteAccountFromCloud,
   deleteAttachmentFromCloud,
   deleteAttachmentsByTransactionIds,
+  deleteAuthorizedEmail,
   deleteCardFromCloud,
   deleteCategoryFromCloud,
+  deleteCompanyRecord,
+  deletePlatformAdmin,
   deleteTransactionsInCloud,
   fetchAttachmentChunksFromCloud,
   initializeUserWorkspaceIfNeeded,
   patchTransactionStatusInCloud,
   replaceWorkspaceInCloud,
+  resolveClientAccessAndOnboard,
   saveAccountToCloud,
   saveCardToCloud,
   saveCategoryToCloud,
+  subscribeAuthorizedEmails,
+  subscribeCompanies,
+  subscribePlatformAdmins,
   subscribeUserAttachments,
   subscribeUserFinanceData,
+  toggleAuthorizedEmailStatus,
+  toggleCompanyStatus,
   updateTransactionInCloud,
   updateTransactionsBatchInCloud,
   updateTransferPairInCloud,
   uploadAttachmentToCloud,
+  upsertAuthorizedEmail,
 } from './services/firestoreSync';
 import { AuthScreen } from './components/AuthScreen';
+import { CompaniesAccessView } from './components/CompaniesAccessView';
 import { Sidebar } from './components/Sidebar';
 import { BrandLogo } from './components/BrandLogo';
 import { Header } from './components/Header';
@@ -116,6 +135,13 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [cloudReady, setCloudReady] = useState<boolean>(false);
+  const [isMaster, setIsMaster] = useState<boolean>(false);
+  const [activeWorkspaceUid, setActiveWorkspaceUid] = useState<string>('');
+  const [activeCompanyName, setActiveCompanyName] = useState<string | null>(null);
+  const [suspendedReason, setSuspendedReason] = useState<string | null>(null);
+  const [companies, setCompanies] = useState<CompanyRecord[]>([]);
+  const [authorizedEmails, setAuthorizedEmails] = useState<AuthorizedEmailRecord[]>([]);
+  const [platformAdmins, setPlatformAdmins] = useState<PlatformAdminRecord[]>([]);
   const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
@@ -226,6 +252,13 @@ export default function App() {
       setAuthReady(true);
       if (!user) {
         setCloudReady(false);
+        setIsMaster(false);
+        setActiveWorkspaceUid('');
+        setActiveCompanyName(null);
+        setSuspendedReason(null);
+        setCompanies([]);
+        setAuthorizedEmails([]);
+        setPlatformAdmins([]);
         setAppState(EMPTY_APP_STATE);
         setAttachments([]);
       }
@@ -233,18 +266,83 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // Initialize workspace & attach real-time Firestore listeners once signed in
+  // Resolve user role, auto-onboard new Gmail clients, and subscribe Master admin lists
   useEffect(() => {
     if (!authReady || !currentUser || !isAuthorizedUser(currentUser)) return;
+
+    let cancelled = false;
+    let unsubCompanies: (() => void) | null = null;
+    let unsubEmails: (() => void) | null = null;
+    let unsubAdmins: (() => void) | null = null;
+
+    const bootstrapSession = async () => {
+      try {
+        const userEmail = normalizeEmail(currentUser.email);
+        const userIsMaster =
+          isBootstrapMasterUser(currentUser) || (await checkIsDelegatedMaster(userEmail));
+        if (cancelled) return;
+
+        setIsMaster(userIsMaster);
+
+        const resolved = await resolveClientAccessAndOnboard({
+          uid: currentUser.uid,
+          email: userEmail,
+          displayName: currentUser.displayName || '',
+          isMaster: userIsMaster,
+        });
+        if (cancelled) return;
+
+        if (resolved.suspended) {
+          setSuspendedReason(resolved.suspendedReason || 'Seu acesso está temporariamente suspenso.');
+          setCloudReady(true);
+          return;
+        }
+
+        setSuspendedReason(null);
+        setActiveWorkspaceUid((prev) => prev || resolved.workspaceUid);
+        setActiveCompanyName((prev) => prev ?? resolved.companyName);
+
+        if (userIsMaster) {
+          unsubCompanies = subscribeCompanies((items) => {
+            if (!cancelled) setCompanies(items);
+          });
+          unsubEmails = subscribeAuthorizedEmails((items) => {
+            if (!cancelled) setAuthorizedEmails(items);
+          });
+          unsubAdmins = subscribePlatformAdmins((items) => {
+            if (!cancelled) setPlatformAdmins(items);
+          });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          surfaceFatalError(err);
+        }
+      }
+    };
+
+    void bootstrapSession();
+
+    return () => {
+      cancelled = true;
+      if (unsubCompanies) unsubCompanies();
+      if (unsubEmails) unsubEmails();
+      if (unsubAdmins) unsubAdmins();
+    };
+  }, [authReady, currentUser, surfaceFatalError]);
+
+  // Initialize workspace & attach real-time Firestore listeners for activeWorkspaceUid
+  useEffect(() => {
+    if (!authReady || !currentUser || !activeWorkspaceUid || suspendedReason) return;
 
     let cancelled = false;
     let unsubListeners: (() => void) | null = null;
     let unsubAttachments: (() => void) | null = null;
 
     const setupCloudWorkspace = async () => {
+      setCloudReady(false);
       try {
-        const localFallback = loadInitialState();
-        const migratedLocal = await initializeUserWorkspaceIfNeeded(currentUser.uid, localFallback);
+        const localFallback = activeWorkspaceUid === currentUser.uid ? loadInitialState() : null;
+        const migratedLocal = await initializeUserWorkspaceIfNeeded(activeWorkspaceUid, localFallback);
 
         if (cancelled) return;
 
@@ -272,7 +370,7 @@ export default function App() {
           }
         };
 
-        unsubListeners = subscribeUserFinanceData(currentUser.uid, {
+        unsubListeners = subscribeUserFinanceData(activeWorkspaceUid, {
           onWorkspaceFlags: (isSeedData) => {
             loadedUser = true;
             setAppState((prev) => ({ ...prev, isSeedData }));
@@ -300,7 +398,7 @@ export default function App() {
           },
         });
 
-        unsubAttachments = subscribeUserAttachments(currentUser.uid, (items) => {
+        unsubAttachments = subscribeUserAttachments(activeWorkspaceUid, (items) => {
           if (!cancelled) {
             setAttachments(items);
           }
@@ -323,7 +421,7 @@ export default function App() {
         unsubAttachments();
       }
     };
-  }, [authReady, currentUser, showToast, surfaceFatalError]);
+  }, [authReady, currentUser, activeWorkspaceUid, suspendedReason, showToast, surfaceFatalError]);
 
   const mapAuthError = (err: unknown): { code: string; message: string } => {
     const code =
@@ -447,9 +545,11 @@ export default function App() {
     }
   };
 
+  const targetUid = activeWorkspaceUid || currentUser?.uid || '';
+
   // Seed actions
   const handleClearSeed = async () => {
-    if (!currentUser) return;
+    if (!currentUser || !targetUid) return;
     const ok = await showConfirm(
       'Limpar Dados de Exemplo',
       'Isso apagará todas as transações, contas e cartões fictícios para você começar do zero (mantendo apenas as categorias padrão). Continuar?'
@@ -457,7 +557,7 @@ export default function App() {
     if (!ok) return;
 
     try {
-      await clearSeedInCloud(currentUser.uid, {
+      await clearSeedInCloud(targetUid, {
         id: generateId('acc'),
         name: 'Conta Principal',
         type: 'Conta Corrente',
@@ -472,10 +572,10 @@ export default function App() {
   };
 
   const handleRestoreSeed = async () => {
-    if (!currentUser) return;
+    if (!currentUser || !targetUid) return;
     const seeded = createSeedData();
     try {
-      await replaceWorkspaceInCloud(currentUser.uid, seeded, true);
+      await replaceWorkspaceInCloud(targetUid, seeded, true);
       showToast('Dados de exemplo carregados!');
     } catch (err) {
       surfaceFatalError(err);
@@ -489,7 +589,7 @@ export default function App() {
     if (!target || target.isTransfer) return;
     const nextStatus = target.status === 'paid' ? 'pending' : 'paid';
     try {
-      await patchTransactionStatusInCloud(currentUser.uid, txId, { status: nextStatus });
+      await patchTransactionStatusInCloud(targetUid, txId, { status: nextStatus });
       showToast(`Status alterado para ${nextStatus === 'paid' ? 'Pago/Recebido' : 'Pendente'}.`, 'info');
     } catch (err) {
       surfaceFatalError(err);
@@ -511,7 +611,7 @@ export default function App() {
         const idsToDelete = appState.transactions
           .filter((t) => t.transferGroupId === targetTx.transferGroupId)
           .map((t) => t.id);
-        await deleteTransactionsInCloud(currentUser.uid, idsToDelete);
+        await deleteTransactionsInCloud(targetUid, idsToDelete);
       } else if (targetTx.isInstallmentParent && targetTx.installmentGroupId) {
         const linkedTxs = appState.transactions.filter(
           (t) => t.installmentGroupId === targetTx.installmentGroupId
@@ -525,13 +625,13 @@ export default function App() {
         );
         if (!ok) return;
         const idsToDelete = linkedTxs.map((t) => t.id);
-        await deleteTransactionsInCloud(currentUser.uid, idsToDelete);
-        await deleteAttachmentsByTransactionIds(currentUser.uid, attachments, idsToDelete);
+        await deleteTransactionsInCloud(targetUid, idsToDelete);
+        await deleteAttachmentsByTransactionIds(targetUid, attachments, idsToDelete);
       } else {
         const ok = await showConfirm('Excluir Lançamento', 'Deseja realmente excluir este lançamento permanentemente?');
         if (!ok) return;
-        await deleteTransactionsInCloud(currentUser.uid, [txId]);
-        await deleteAttachmentsByTransactionIds(currentUser.uid, attachments, [txId]);
+        await deleteTransactionsInCloud(targetUid, [txId]);
+        await deleteAttachmentsByTransactionIds(targetUid, attachments, [txId]);
       }
       showToast('Lançamento excluído.');
     } catch (err) {
@@ -562,8 +662,8 @@ export default function App() {
 
     try {
       const openIds = openPayables.map((tx) => tx.id);
-      await deleteTransactionsInCloud(currentUser.uid, openIds);
-      await deleteAttachmentsByTransactionIds(currentUser.uid, attachments, openIds);
+      await deleteTransactionsInCloud(targetUid, openIds);
+      await deleteAttachmentsByTransactionIds(targetUid, attachments, openIds);
       showToast(`${openPayables.length} conta(s) em aberto excluída(s) com sucesso!`);
     } catch (err) {
       surfaceFatalError(err);
@@ -596,14 +696,14 @@ export default function App() {
     if (!existing) return;
 
     try {
-      await patchTransactionStatusInCloud(currentUser.uid, txId, {
+      await patchTransactionStatusInCloud(targetUid, txId, {
         status: 'paid',
         targetType: 'account',
         targetId: acc.id,
         date: paymentDate || existing.date,
       });
       if (receiptDraft) {
-        await uploadAttachmentToCloud(currentUser.uid, txId, receiptDraft);
+        await uploadAttachmentToCloud(targetUid, txId, receiptDraft);
       }
       setPayBillTx(null);
       showToast(
@@ -629,7 +729,7 @@ export default function App() {
     if (!ok) return;
 
     try {
-      await patchTransactionStatusInCloud(currentUser.uid, txId, { status: 'pending' });
+      await patchTransactionStatusInCloud(targetUid, txId, { status: 'pending' });
       showToast(`Pagamento de "${tx.description}" estornado com sucesso!`, 'info');
     } catch (err) {
       surfaceFatalError(err);
@@ -681,10 +781,10 @@ export default function App() {
     };
 
     try {
-      await createTransactionsInCloud(currentUser.uid, [settlementTx]);
+      await createTransactionsInCloud(targetUid, [settlementTx]);
       if (receiptDraft) {
         const invAttKey = getCardInvoiceAttachmentKey(invoice.card.id, invoice.year, invoice.month);
-        await uploadAttachmentToCloud(currentUser.uid, invAttKey, receiptDraft);
+        await uploadAttachmentToCloud(targetUid, invAttKey, receiptDraft);
       }
       setPayCardInvoice(null);
       showToast(
@@ -709,7 +809,7 @@ export default function App() {
 
     try {
       await deleteTransactionsInCloud(
-        currentUser.uid,
+        targetUid,
         invoice.settlementTxs.map((t) => t.id)
       );
       showToast(`Pagamento da fatura ${invoice.card.name} (${invoice.monthLabel}) estornado!`, 'info');
@@ -728,21 +828,21 @@ export default function App() {
     try {
       let attachmentTargetTxId = '';
       if (action.kind === 'create') {
-        await createTransactionsInCloud(currentUser.uid, action.items);
+        await createTransactionsInCloud(targetUid, action.items);
         attachmentTargetTxId = action.items[0]?.id || '';
       } else if (action.kind === 'update') {
-        await updateTransactionInCloud(currentUser.uid, action.item);
+        await updateTransactionInCloud(targetUid, action.item);
         attachmentTargetTxId = action.item.id;
       } else if (action.kind === 'update-batch') {
-        await updateTransactionsBatchInCloud(currentUser.uid, action.items);
+        await updateTransactionsBatchInCloud(targetUid, action.items);
         attachmentTargetTxId = action.items[0]?.id || '';
       } else if (action.kind === 'update-transfer') {
-        await updateTransferPairInCloud(currentUser.uid, action.items);
+        await updateTransferPairInCloud(targetUid, action.items);
       }
 
       if (attachmentTargetTxId && draftAttachments && draftAttachments.length > 0) {
         for (const draft of draftAttachments) {
-          await uploadAttachmentToCloud(currentUser.uid, attachmentTargetTxId, draft);
+          await uploadAttachmentToCloud(targetUid, attachmentTargetTxId, draft);
         }
       }
 
@@ -763,7 +863,7 @@ export default function App() {
   const handleUploadAttachment = async (transactionId: string, draft: PreparedAttachmentDraft) => {
     if (!currentUser) return;
     try {
-      await uploadAttachmentToCloud(currentUser.uid, transactionId, draft);
+      await uploadAttachmentToCloud(targetUid, transactionId, draft);
     } catch (err) {
       surfaceFatalError(err);
       throw err;
@@ -779,7 +879,7 @@ export default function App() {
     if (!ok) return;
 
     try {
-      await deleteAttachmentFromCloud(currentUser.uid, attachment.id);
+      await deleteAttachmentFromCloud(targetUid, attachment.id);
       showToast('Anexo removido.');
     } catch (err) {
       surfaceFatalError(err);
@@ -788,14 +888,14 @@ export default function App() {
 
   const handleFetchAttachmentChunks = async (attachmentId: string): Promise<string[]> => {
     if (!currentUser) return [];
-    return fetchAttachmentChunksFromCloud(currentUser.uid, attachmentId);
+    return fetchAttachmentChunksFromCloud(targetUid, attachmentId);
   };
 
   // Account actions
   const handleSaveAccount = async (account: Account, isEdit: boolean) => {
     if (!currentUser) return;
     try {
-      await saveAccountToCloud(currentUser.uid, account, isEdit);
+      await saveAccountToCloud(targetUid, account, isEdit);
       setAccountModalState({ isOpen: false, account: null });
       if (isEdit) {
         showToast(account.pixKey ? 'Conta atualizada com QR Code Pix!' : 'Conta atualizada!');
@@ -815,7 +915,7 @@ export default function App() {
     );
     if (!ok) return;
     try {
-      await deleteAccountFromCloud(currentUser.uid, accId);
+      await deleteAccountFromCloud(targetUid, accId);
       showToast('Conta excluída.');
     } catch (err) {
       surfaceFatalError(err);
@@ -826,7 +926,7 @@ export default function App() {
   const handleSaveCard = async (card: CreditCard, isEdit: boolean) => {
     if (!currentUser) return;
     try {
-      await saveCardToCloud(currentUser.uid, card, isEdit);
+      await saveCardToCloud(targetUid, card, isEdit);
       setCardModalState({ isOpen: false, card: null });
       showToast(isEdit ? 'Cartão atualizado!' : 'Cartão adicionado!');
     } catch (err) {
@@ -839,7 +939,7 @@ export default function App() {
     const ok = await showConfirm('Excluir Cartão', 'Deseja remover este cartão de crédito?');
     if (!ok) return;
     try {
-      await deleteCardFromCloud(currentUser.uid, cardId);
+      await deleteCardFromCloud(targetUid, cardId);
       showToast('Cartão excluído.');
     } catch (err) {
       surfaceFatalError(err);
@@ -850,7 +950,7 @@ export default function App() {
   const handleSaveCategory = async (category: Category, isEdit: boolean) => {
     if (!currentUser) return;
     try {
-      await saveCategoryToCloud(currentUser.uid, category, isEdit);
+      await saveCategoryToCloud(targetUid, category, isEdit);
       setCategoryModalState({ isOpen: false, category: null });
       showToast(isEdit ? 'Categoria atualizada!' : 'Categoria criada!');
     } catch (err) {
@@ -863,7 +963,7 @@ export default function App() {
     const ok = await showConfirm('Excluir Categoria', 'Deseja excluir esta categoria?');
     if (!ok) return;
     try {
-      await deleteCategoryFromCloud(currentUser.uid, catId);
+      await deleteCategoryFromCloud(targetUid, catId);
       showToast('Categoria excluída.');
     } catch (err) {
       surfaceFatalError(err);
@@ -873,7 +973,7 @@ export default function App() {
   const handleRestoreBackupState = async (newState: AppState) => {
     if (!currentUser) return;
     try {
-      await replaceWorkspaceInCloud(currentUser.uid, newState, false);
+      await replaceWorkspaceInCloud(targetUid, newState, false);
     } catch (err) {
       surfaceFatalError(err);
     }
@@ -909,6 +1009,30 @@ export default function App() {
     );
   }
 
+  if (suspendedReason) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xl p-8 text-center space-y-4">
+          <div className="flex justify-center">
+            <BrandLogo variant="icon" size="md" />
+          </div>
+          <div className="w-12 h-12 rounded-2xl bg-rose-100 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto text-lg">
+            <i className="fa-solid fa-ban"></i>
+          </div>
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white">Acesso Suspenso</h2>
+          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">{suspendedReason}</p>
+          <button
+            type="button"
+            onClick={() => void logoutUser()}
+            className="w-full py-3 px-4 rounded-xl bg-[#081830] hover:bg-[#0f294a] dark:bg-cyan-500 dark:hover:bg-cyan-400 dark:text-[#081830] text-white text-xs font-semibold transition-colors cursor-pointer"
+          >
+            Sair da Conta
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!cloudReady) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center p-4 gap-4">
@@ -920,6 +1044,138 @@ export default function App() {
       </div>
     );
   }
+
+  // Master Access Control handlers
+  const handleSwitchWorkspace = (nextUid: string, companyName: string | null) => {
+    setActiveWorkspaceUid(nextUid);
+    setActiveCompanyName(companyName);
+    setCurrentTab('dashboard');
+    showToast(
+      companyName
+        ? `Acessando ambiente: ${companyName}`
+        : 'Você voltou ao seu Ambiente Pessoal (Master).',
+      'info'
+    );
+  };
+
+  const handleCreateCompany = async (params: {
+    name: string;
+    adminEmail: string;
+    adminName: string;
+  }) => {
+    try {
+      await createCompanyWithWorkspace({
+        ...params,
+        createdByUid: currentUser.uid,
+      });
+      showToast(`Empresa "${params.name}" criada com banco isolado!`);
+    } catch (err) {
+      surfaceFatalError(err);
+    }
+  };
+
+  const handleToggleCompanyStatus = async (company: CompanyRecord) => {
+    const nextStatus = company.status === 'suspended' ? 'active' : 'suspended';
+    try {
+      await toggleCompanyStatus(company.id, nextStatus);
+      showToast(
+        nextStatus === 'suspended'
+          ? `Empresa "${company.name}" suspensa.`
+          : `Empresa "${company.name}" reativada!`,
+        'info'
+      );
+    } catch (err) {
+      surfaceFatalError(err);
+    }
+  };
+
+  const handleDeleteCompany = async (company: CompanyRecord) => {
+    const ok = await showConfirm(
+      'Excluir Empresa',
+      `Deseja remover "${company.name}" da lista de empresas? Caso esteja em uso, você voltará ao seu ambiente pessoal.`
+    );
+    if (!ok) return;
+    try {
+      await deleteCompanyRecord(company.id);
+      if (activeWorkspaceUid === company.workspaceUid) {
+        setActiveWorkspaceUid(currentUser.uid);
+        setActiveCompanyName(null);
+      }
+      showToast('Empresa removida.');
+    } catch (err) {
+      surfaceFatalError(err);
+    }
+  };
+
+  const handleUpsertAuthorizedEmail = async (params: {
+    email: string;
+    name: string;
+    companyId: string;
+    role: WorkspaceAccessRole;
+  }) => {
+    try {
+      await upsertAuthorizedEmail(params);
+      showToast(`Acesso liberado para ${params.email}!`);
+    } catch (err) {
+      surfaceFatalError(err);
+    }
+  };
+
+  const handleToggleAuthorizedEmailStatus = async (entry: AuthorizedEmailRecord) => {
+    const nextStatus = entry.status === 'suspended' ? 'active' : 'suspended';
+    try {
+      await toggleAuthorizedEmailStatus(entry.id, nextStatus);
+      showToast(
+        nextStatus === 'suspended'
+          ? `Acesso de ${entry.email} suspenso.`
+          : `Acesso de ${entry.email} reativado!`,
+        'info'
+      );
+    } catch (err) {
+      surfaceFatalError(err);
+    }
+  };
+
+  const handleDeleteAuthorizedEmail = async (entry: AuthorizedEmailRecord) => {
+    const ok = await showConfirm(
+      'Remover E-mail',
+      `Deseja remover o vínculo de "${entry.email}"?`
+    );
+    if (!ok) return;
+    try {
+      await deleteAuthorizedEmail(entry.id);
+      showToast('E-mail removido.');
+    } catch (err) {
+      surfaceFatalError(err);
+    }
+  };
+
+  const handleAddPlatformAdmin = async (params: { email: string; name: string }) => {
+    try {
+      await addPlatformAdmin({
+        email: params.email,
+        name: params.name,
+        addedByEmail: normalizeEmail(currentUser.email),
+      });
+      showToast(`${params.email} adicionado como Master!`);
+    } catch (err) {
+      surfaceFatalError(err);
+    }
+  };
+
+  const handleDeletePlatformAdmin = async (admin: PlatformAdminRecord) => {
+    const ok = await showConfirm(
+      'Remover Master',
+      `Deseja revogar o acesso Master de "${admin.email}"?`
+    );
+    if (!ok) return;
+    try {
+      await deletePlatformAdmin(admin.id);
+      showToast('Administrador Master removido.');
+    } catch (err) {
+      surfaceFatalError(err);
+    }
+  };
 
   const nonCardPendingCount = appState.transactions.filter(
     (tx) =>
@@ -951,7 +1207,7 @@ export default function App() {
         userEmail={currentUser.email}
         userDisplayName={currentUser.displayName}
         userPhotoURL={currentUser.photoURL}
-        isMaster={isMasterUser(currentUser)}
+        isMaster={isMaster}
         onLogout={handleLogout}
       />
 
@@ -985,6 +1241,25 @@ export default function App() {
         />
 
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-6">
+          {isMaster && activeWorkspaceUid !== currentUser.uid && (
+            <div className="p-3.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs sm:text-sm text-indigo-900 dark:text-indigo-200">
+                <i className="fa-solid fa-building-shield text-indigo-600 dark:text-indigo-400"></i>
+                <span>
+                  Visualizando ambiente do cliente:{' '}
+                  <strong>{activeCompanyName || activeWorkspaceUid}</strong>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleSwitchWorkspace(currentUser.uid, null)}
+                className="self-start sm:self-center px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                Voltar ao Meu Ambiente (Master)
+              </button>
+            </div>
+          )}
+
           {currentTab === 'dashboard' && (
             <DashboardView
               appState={appState}
@@ -1110,6 +1385,27 @@ export default function App() {
               selectedMonth={selectedMonth}
               selectedYear={selectedYear}
               onRestoreState={handleRestoreBackupState}
+              onShowToast={showToast}
+            />
+          )}
+
+          {currentTab === 'companies' && isMaster && (
+            <CompaniesAccessView
+              currentUserEmail={normalizeEmail(currentUser.email)}
+              currentUserUid={currentUser.uid}
+              activeWorkspaceUid={activeWorkspaceUid || currentUser.uid}
+              companies={companies}
+              authorizedEmails={authorizedEmails}
+              platformAdmins={platformAdmins}
+              onSwitchWorkspace={handleSwitchWorkspace}
+              onCreateCompany={handleCreateCompany}
+              onToggleCompanyStatus={handleToggleCompanyStatus}
+              onDeleteCompany={handleDeleteCompany}
+              onUpsertAuthorizedEmail={handleUpsertAuthorizedEmail}
+              onToggleAuthorizedEmailStatus={handleToggleAuthorizedEmailStatus}
+              onDeleteAuthorizedEmail={handleDeleteAuthorizedEmail}
+              onAddPlatformAdmin={handleAddPlatformAdmin}
+              onDeletePlatformAdmin={handleDeletePlatformAdmin}
               onShowToast={showToast}
             />
           )}

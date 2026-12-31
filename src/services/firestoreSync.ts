@@ -1,8 +1,10 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -12,15 +14,26 @@ import {
   writeBatch,
   DocumentReference,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  BOOTSTRAP_MASTER_EMAILS,
+  db,
+  emailToDocId,
+  handleFirestoreError,
+  normalizeEmail,
+  OperationType,
+} from '../firebase';
 import {
   Account,
   AppState,
+  AuthorizedEmailRecord,
   Category,
+  CompanyRecord,
   CreditCard,
   PayableAttachmentMeta,
+  PlatformAdminRecord,
   PreparedAttachmentDraft,
   Transaction,
+  WorkspaceAccessRole,
 } from '../types';
 import { generateId } from '../utils/finance';
 import { createSeedData } from '../utils/seedData';
@@ -28,9 +41,13 @@ import {
   sanitizeAccountForCloud,
   sanitizeAttachmentChunkForCloud,
   sanitizeAttachmentMetaForCloud,
+  sanitizeAuthorizedEmailForCloud,
   sanitizeCardForCloud,
   sanitizeCategoryForCloud,
+  sanitizeCompanyForCloud,
+  sanitizeEmailForCloud,
   sanitizeId,
+  sanitizePlatformAdminForCloud,
   sanitizeTransactionForCloud,
 } from '../utils/validation';
 
@@ -840,6 +857,417 @@ export async function deleteAttachmentsByTransactionIds(
   const matching = attachments.filter((att) => idSet.has(att.transactionId));
   for (const att of matching) {
     await deleteAttachmentFromCloud(uid, att.id);
+  }
+}
+
+function toCreatedMs(raw: unknown): number {
+  const ts = raw as { toMillis?: () => number } | undefined;
+  return ts && typeof ts.toMillis === 'function' ? ts.toMillis() : Date.now();
+}
+
+function mapDocToCompany(data: Record<string, unknown>, docId: string): CompanyRecord {
+  return {
+    id: String(data.id || docId),
+    name: String(data.name || ''),
+    ownerUid: String(data.ownerUid || ''),
+    adminEmail: String(data.adminEmail || ''),
+    adminName: String(data.adminName || ''),
+    status: data.status === 'suspended' ? 'suspended' : 'active',
+    workspaceUid: String(data.workspaceUid || docId),
+    createdBy: String(data.createdBy || ''),
+    createdAtMs: toCreatedMs(data.createdAt),
+  };
+}
+
+function mapDocToAuthorizedEmail(
+  data: Record<string, unknown>,
+  docId: string
+): AuthorizedEmailRecord {
+  return {
+    id: String(data.id || docId),
+    email: String(data.email || ''),
+    name: String(data.name || ''),
+    companyId: String(data.companyId || ''),
+    role: data.role === 'admin' ? 'admin' : 'secondary',
+    status: data.status === 'suspended' ? 'suspended' : 'active',
+    createdAtMs: toCreatedMs(data.createdAt),
+  };
+}
+
+function mapDocToPlatformAdmin(data: Record<string, unknown>, docId: string): PlatformAdminRecord {
+  return {
+    id: String(data.id || docId),
+    email: String(data.email || ''),
+    name: String(data.name || ''),
+    addedBy: String(data.addedBy || ''),
+    createdAtMs: toCreatedMs(data.createdAt),
+  };
+}
+
+export async function checkIsDelegatedMaster(email: string): Promise<boolean> {
+  const cleanEmail = normalizeEmail(email);
+  if (!cleanEmail) return false;
+  if ((BOOTSTRAP_MASTER_EMAILS as readonly string[]).includes(cleanEmail)) return true;
+
+  const adminId = emailToDocId(cleanEmail);
+  const path = `platform_admins/${adminId}`;
+  try {
+    const snap = await getDoc(doc(db, 'platform_admins', adminId));
+    return snap.exists() && normalizeEmail(String(snap.data()?.email || '')) === cleanEmail;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export interface ResolvedUserAccess {
+  workspaceUid: string;
+  companyName: string | null;
+  role: WorkspaceAccessRole | 'master';
+  suspended: boolean;
+  suspendedReason?: string;
+}
+
+export async function resolveClientAccessAndOnboard(params: {
+  uid: string;
+  email: string;
+  displayName: string;
+  isMaster: boolean;
+}): Promise<ResolvedUserAccess> {
+  const cleanEmail = normalizeEmail(params.email);
+  if (params.isMaster) {
+    return {
+      workspaceUid: params.uid,
+      companyName: null,
+      role: 'master',
+      suspended: false,
+    };
+  }
+
+  const emailId = emailToDocId(cleanEmail);
+  const emailRef = doc(db, 'authorized_emails', emailId);
+  let emailSnap;
+  try {
+    emailSnap = await getDoc(emailRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `authorized_emails/${emailId}`);
+  }
+
+  if (emailSnap.exists()) {
+    const entry = mapDocToAuthorizedEmail(emailSnap.data(), emailSnap.id);
+    if (entry.status === 'suspended') {
+      return {
+        workspaceUid: params.uid,
+        companyName: null,
+        role: entry.role,
+        suspended: true,
+        suspendedReason: 'Seu acesso a esta plataforma foi suspenso pelo administrador.',
+      };
+    }
+
+    if (entry.companyId) {
+      const compRef = doc(db, 'companies', entry.companyId);
+      let compSnap;
+      try {
+        compSnap = await getDoc(compRef);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, `companies/${entry.companyId}`);
+      }
+
+      if (compSnap.exists()) {
+        const company = mapDocToCompany(compSnap.data(), compSnap.id);
+        if (company.status === 'suspended') {
+          return {
+            workspaceUid: company.workspaceUid,
+            companyName: company.name,
+            role: entry.role,
+            suspended: true,
+            suspendedReason: `O ambiente "${company.name}" está temporariamente suspenso.`,
+          };
+        }
+        return {
+          workspaceUid: company.workspaceUid,
+          companyName: company.name,
+          role: entry.role,
+          suspended: false,
+        };
+      }
+    }
+
+    return {
+      workspaceUid: params.uid,
+      companyName: null,
+      role: entry.role,
+      suspended: false,
+    };
+  }
+
+  // First login for a brand-new Gmail client: auto-create isolated company + admin link
+  const fallbackName = cleanEmail.split('@')[0] || 'Cliente';
+  const shortName = (params.displayName || fallbackName).trim();
+  const compId = sanitizeId(params.uid, 'comp');
+  const cleanCompany = sanitizeCompanyForCloud({
+    id: compId,
+    name: `Ambiente de ${shortName}`,
+    ownerUid: params.uid,
+    adminEmail: cleanEmail,
+    adminName: shortName,
+    status: 'active',
+    workspaceUid: params.uid,
+    createdBy: params.uid,
+  });
+
+  const cleanEmailEntry = sanitizeAuthorizedEmailForCloud({
+    id: emailId,
+    email: cleanEmail,
+    name: shortName,
+    companyId: cleanCompany.id,
+    role: 'admin',
+    status: 'active',
+  });
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'companies', cleanCompany.id), {
+      ...cleanCompany,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'authorized_emails', cleanEmailEntry.id), {
+      ...cleanEmailEntry,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `companies/${cleanCompany.id}`);
+  }
+
+  return {
+    workspaceUid: params.uid,
+    companyName: cleanCompany.name,
+    role: 'admin',
+    suspended: false,
+  };
+}
+
+export function subscribeCompanies(onData: (items: CompanyRecord[]) => void): () => void {
+  const q = query(collection(db, 'companies'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => mapDocToCompany(d.data(), d.id))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(items);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'companies');
+    }
+  );
+}
+
+export function subscribeAuthorizedEmails(
+  onData: (items: AuthorizedEmailRecord[]) => void
+): () => void {
+  const q = query(collection(db, 'authorized_emails'), limit(500));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => mapDocToAuthorizedEmail(d.data(), d.id))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(items);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'authorized_emails');
+    }
+  );
+}
+
+export function subscribePlatformAdmins(
+  onData: (items: PlatformAdminRecord[]) => void
+): () => void {
+  const q = query(collection(db, 'platform_admins'), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => mapDocToPlatformAdmin(d.data(), d.id))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(items);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'platform_admins');
+    }
+  );
+}
+
+export async function createCompanyWithWorkspace(params: {
+  name: string;
+  adminEmail: string;
+  adminName: string;
+  createdByUid: string;
+}): Promise<CompanyRecord> {
+  const companyId = sanitizeId(generateId('comp'), 'comp');
+  const cleanCompany = sanitizeCompanyForCloud({
+    id: companyId,
+    name: params.name,
+    ownerUid: '',
+    adminEmail: params.adminEmail,
+    adminName: params.adminName,
+    status: 'active',
+    workspaceUid: companyId,
+    createdBy: params.createdByUid,
+  });
+
+  try {
+    await setDoc(doc(db, 'companies', cleanCompany.id), {
+      ...cleanCompany,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `companies/${cleanCompany.id}`);
+  }
+
+  // Initialize isolated financial workspace for this company
+  await initializeUserWorkspaceIfNeeded(cleanCompany.workspaceUid, null);
+
+  if (cleanCompany.adminEmail) {
+    await upsertAuthorizedEmail({
+      email: cleanCompany.adminEmail,
+      name: cleanCompany.adminName || cleanCompany.name,
+      companyId: cleanCompany.id,
+      role: 'admin',
+    });
+  }
+
+  return {
+    ...cleanCompany,
+    createdAtMs: Date.now(),
+  };
+}
+
+export async function toggleCompanyStatus(
+  companyId: string,
+  nextStatus: 'active' | 'suspended'
+): Promise<void> {
+  const cleanId = sanitizeId(companyId, 'comp');
+  try {
+    await updateDoc(doc(db, 'companies', cleanId), {
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `companies/${cleanId}`);
+  }
+}
+
+export async function deleteCompanyRecord(companyId: string): Promise<void> {
+  const cleanId = sanitizeId(companyId, 'comp');
+  try {
+    await deleteDoc(doc(db, 'companies', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `companies/${cleanId}`);
+  }
+}
+
+export async function upsertAuthorizedEmail(params: {
+  email: string;
+  name: string;
+  companyId: string;
+  role: WorkspaceAccessRole;
+}): Promise<void> {
+  const cleanEmail = sanitizeEmailForCloud(params.email);
+  const emailId = emailToDocId(cleanEmail);
+  const cleanEntry = sanitizeAuthorizedEmailForCloud({
+    id: emailId,
+    email: cleanEmail,
+    name: params.name,
+    companyId: params.companyId,
+    role: params.role,
+    status: 'active',
+  });
+
+  const ref = doc(db, 'authorized_emails', cleanEntry.id);
+  const path = `authorized_emails/${cleanEntry.id}`;
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        name: cleanEntry.name,
+        companyId: cleanEntry.companyId,
+        role: cleanEntry.role,
+        status: 'active',
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        ...cleanEntry,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function toggleAuthorizedEmailStatus(
+  emailId: string,
+  nextStatus: 'active' | 'suspended'
+): Promise<void> {
+  const cleanId = sanitizeId(emailId, 'email');
+  try {
+    await updateDoc(doc(db, 'authorized_emails', cleanId), {
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `authorized_emails/${cleanId}`);
+  }
+}
+
+export async function deleteAuthorizedEmail(emailId: string): Promise<void> {
+  const cleanId = sanitizeId(emailId, 'email');
+  try {
+    await deleteDoc(doc(db, 'authorized_emails', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `authorized_emails/${cleanId}`);
+  }
+}
+
+export async function addPlatformAdmin(params: {
+  email: string;
+  name: string;
+  addedByEmail: string;
+}): Promise<void> {
+  const cleanEmail = sanitizeEmailForCloud(params.email);
+  const adminId = emailToDocId(cleanEmail);
+  const cleanAdmin = sanitizePlatformAdminForCloud({
+    id: adminId,
+    email: cleanEmail,
+    name: params.name,
+    addedBy: params.addedByEmail,
+  });
+
+  try {
+    await setDoc(doc(db, 'platform_admins', cleanAdmin.id), {
+      ...cleanAdmin,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `platform_admins/${cleanAdmin.id}`);
+  }
+}
+
+export async function deletePlatformAdmin(adminId: string): Promise<void> {
+  const cleanId = sanitizeId(adminId, 'adm');
+  try {
+    await deleteDoc(doc(db, 'platform_admins', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `platform_admins/${cleanId}`);
   }
 }
 
