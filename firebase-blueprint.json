@@ -2,7 +2,7 @@
   "entities": {
     "UserWorkspace": {
       "title": "UserWorkspace",
-      "description": "Root workspace document for an authenticated FSena Finance user.",
+      "description": "Root workspace document for an authenticated FTR Finance user.",
       "type": "object",
       "properties": {
         "uid": {

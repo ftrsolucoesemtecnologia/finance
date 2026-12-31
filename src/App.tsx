@@ -10,6 +10,7 @@ import {
   consumeGoogleRedirectResult,
   FIREBASE_PROJECT_ID,
   isAuthorizedUser,
+  isMasterUser,
   logoutUser,
   signInWithGoogle,
   signInWithGoogleRedirect,
@@ -195,7 +196,7 @@ export default function App() {
         if (redirectUser && !isAuthorizedUser(redirectUser)) {
           void logoutUser();
           setAuthErrorCode('auth/unauthorized-email');
-          setAuthError('Acesso negado: somente o e-mail autorizado do Fernando tem permissão para entrar.');
+          setAuthError('Acesso negado: utilize uma conta Google com e-mail verificado para entrar.');
         }
       })
       .catch((err: unknown) => {
@@ -217,7 +218,7 @@ export default function App() {
         setAppState(EMPTY_APP_STATE);
         setAttachments([]);
         setAuthErrorCode('auth/unauthorized-email');
-        setAuthError('Acesso negado: somente o e-mail autorizado do Fernando tem permissão para entrar.');
+        setAuthError('Acesso negado: utilize uma conta Google com e-mail verificado para entrar.');
         setAuthReady(true);
         return;
       }
@@ -389,7 +390,7 @@ export default function App() {
       if (!isAuthorizedUser(user)) {
         await logoutUser();
         setAuthErrorCode('auth/unauthorized-email');
-        setAuthError('Acesso negado: somente o e-mail autorizado do Fernando tem permissão para entrar.');
+        setAuthError('Acesso negado: utilize uma conta Google com e-mail verificado para entrar.');
       }
     } catch (err) {
       const mapped = mapAuthError(err);
@@ -950,6 +951,7 @@ export default function App() {
         userEmail={currentUser.email}
         userDisplayName={currentUser.displayName}
         userPhotoURL={currentUser.photoURL}
+        isMaster={isMasterUser(currentUser)}
         onLogout={handleLogout}
       />
 

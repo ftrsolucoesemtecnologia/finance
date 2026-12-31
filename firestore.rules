@@ -37,16 +37,28 @@ service cloud.firestore {
       return isSignedIn()
         && request.auth.token.email_verified == true
         && request.auth.token.email is string
-        && request.auth.token.email.lower() == 'fernandobatistasena@gmail.com';
+        && request.auth.token.email.size() > 0;
+    }
+
+    function isMaster() {
+      return isVerifiedUser()
+        && request.auth.token.email.lower() in [
+          'ftrsolucoesemtecnologia@gmail.com',
+          'fernandobatistasena@gmail.com'
+        ];
     }
 
     function isOwner(userId) {
       return isVerifiedUser() && request.auth.uid == userId;
     }
 
+    function isOwnerOrMaster(userId) {
+      return isOwner(userId) || isMaster();
+    }
+
     function hasValidWorkspaceParent(userId) {
       return exists(/databases/$(database)/documents/users/$(userId))
-        && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+        && get(/databases/$(database)/documents/users/$(userId)).data.uid == userId;
     }
 
     function isValidUserWorkspace(data, userId) {
@@ -54,7 +66,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['uid', 'isSeedData', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.uid == userId
-        && data.uid == request.auth.uid
+        && (data.uid == request.auth.uid || isMaster())
         && data.isSeedData is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -67,7 +79,7 @@ service cloud.firestore {
         && data.id == accountId
         && isValidId(data.ownerId)
         && data.ownerId == userId
-        && data.ownerId == request.auth.uid
+        && (data.ownerId == request.auth.uid || isMaster())
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.type is string && data.type.size() >= 1 && data.type.size() <= 50
         && data.initialBalance is number
@@ -85,7 +97,7 @@ service cloud.firestore {
         && data.id == cardId
         && isValidId(data.ownerId)
         && data.ownerId == userId
-        && data.ownerId == request.auth.uid
+        && (data.ownerId == request.auth.uid || isMaster())
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.limit is number
         && data.limit > 0 && data.limit <= 999999999
@@ -105,7 +117,7 @@ service cloud.firestore {
         && data.id == categoryId
         && isValidId(data.ownerId)
         && data.ownerId == userId
-        && data.ownerId == request.auth.uid
+        && (data.ownerId == request.auth.uid || isMaster())
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
         && data.type in ['expense', 'income']
         && data.icon is string && data.icon.size() >= 1 && data.icon.size() <= 60 && data.icon.matches('^fa-[a-z0-9\\-]+$')
@@ -131,7 +143,7 @@ service cloud.firestore {
         && data.id == txId
         && isValidId(data.ownerId)
         && data.ownerId == userId
-        && data.ownerId == request.auth.uid
+        && (data.ownerId == request.auth.uid || isMaster())
         && data.type in ['expense', 'income']
         && data.description is string && data.description.size() >= 1 && data.description.size() <= 200
         && data.amount is number && data.amount > 0 && data.amount <= 999999999
@@ -154,12 +166,12 @@ service cloud.firestore {
 
     function hasValidAttachmentParent(userId, attachmentId) {
       return exists(/databases/$(database)/documents/users/$(userId)/attachments/$(attachmentId))
-        && get(/databases/$(database)/documents/users/$(userId)/attachments/$(attachmentId)).data.ownerId == request.auth.uid;
+        && get(/databases/$(database)/documents/users/$(userId)/attachments/$(attachmentId)).data.ownerId == userId;
     }
 
     function hasValidAttachmentParentAfter(userId, attachmentId) {
       return existsAfter(/databases/$(database)/documents/users/$(userId)/attachments/$(attachmentId))
-        && getAfter(/databases/$(database)/documents/users/$(userId)/attachments/$(attachmentId)).data.ownerId == request.auth.uid;
+        && getAfter(/databases/$(database)/documents/users/$(userId)/attachments/$(attachmentId)).data.ownerId == userId;
     }
 
     function isValidAttachment(data, userId, attachmentId) {
@@ -175,7 +187,7 @@ service cloud.firestore {
         && data.id == attachmentId
         && isValidId(data.ownerId)
         && data.ownerId == userId
-        && data.ownerId == request.auth.uid
+        && (data.ownerId == request.auth.uid || isMaster())
         && isValidId(data.transactionId)
         && data.kind in ['bill', 'receipt']
         && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 120
@@ -197,7 +209,7 @@ service cloud.firestore {
         && data.id == chunkId
         && isValidId(data.ownerId)
         && data.ownerId == userId
-        && data.ownerId == request.auth.uid
+        && (data.ownerId == request.auth.uid || isMaster())
         && isValidId(data.attachmentId)
         && data.attachmentId == attachmentId
         && data.index is number && data.index >= 0 && data.index < 12
@@ -207,15 +219,15 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isValidId(userId) && isOwner(userId);
-      allow list: if false;
+      allow get: if isValidId(userId) && isOwnerOrMaster(userId);
+      allow list: if isMaster() && existing().uid is string;
       allow create: if isValidId(userId)
-        && isOwner(userId)
+        && isOwnerOrMaster(userId)
         && isValidUserWorkspace(incoming(), userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId)
-        && isOwner(userId)
+        && isOwnerOrMaster(userId)
         && isValidUserWorkspace(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
@@ -224,18 +236,18 @@ service cloud.firestore {
       allow delete: if false;
 
       match /accounts/{accountId} {
-        allow get: if isValidId(userId) && isValidId(accountId) && isOwner(userId) && hasValidWorkspaceParent(userId);
-        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(accountId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
+        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || (isMaster() && existing().ownerId == userId);
         allow create: if isValidId(userId)
           && isValidId(accountId)
-          && isOwner(userId)
+          && isOwnerOrMaster(userId)
           && isValidAccount(incoming(), userId, accountId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidWorkspaceParent(userId);
         allow update: if isValidId(userId)
           && isValidId(accountId)
-          && isOwner(userId)
+          && isOwnerOrMaster(userId)
           && isValidAccount(incoming(), userId, accountId)
           && incoming().id == existing().id
           && incoming().ownerId == existing().ownerId
@@ -243,22 +255,22 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'initialBalance', 'pixKey', 'color', 'updatedAt'])
           && hasValidWorkspaceParent(userId);
-        allow delete: if isValidId(userId) && isValidId(accountId) && isOwner(userId) && hasValidWorkspaceParent(userId);
+        allow delete: if isValidId(userId) && isValidId(accountId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
       }
 
       match /cards/{cardId} {
-        allow get: if isValidId(userId) && isValidId(cardId) && isOwner(userId) && hasValidWorkspaceParent(userId);
-        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(cardId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
+        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || (isMaster() && existing().ownerId == userId);
         allow create: if isValidId(userId)
           && isValidId(cardId)
-          && isOwner(userId)
+          && isOwnerOrMaster(userId)
           && isValidCreditCard(incoming(), userId, cardId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidWorkspaceParent(userId);
         allow update: if isValidId(userId)
           && isValidId(cardId)
-          && isOwner(userId)
+          && isOwnerOrMaster(userId)
           && isValidCreditCard(incoming(), userId, cardId)
           && incoming().id == existing().id
           && incoming().ownerId == existing().ownerId
@@ -266,22 +278,22 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'limit', 'closingDay', 'dueDay', 'color', 'updatedAt'])
           && hasValidWorkspaceParent(userId);
-        allow delete: if isValidId(userId) && isValidId(cardId) && isOwner(userId) && hasValidWorkspaceParent(userId);
+        allow delete: if isValidId(userId) && isValidId(cardId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
       }
 
       match /categories/{categoryId} {
-        allow get: if isValidId(userId) && isValidId(categoryId) && isOwner(userId) && hasValidWorkspaceParent(userId);
-        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(categoryId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
+        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || (isMaster() && existing().ownerId == userId);
         allow create: if isValidId(userId)
           && isValidId(categoryId)
-          && isOwner(userId)
+          && isOwnerOrMaster(userId)
           && isValidCategory(incoming(), userId, categoryId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidWorkspaceParent(userId);
         allow update: if isValidId(userId)
           && isValidId(categoryId)
-          && isOwner(userId)
+          && isOwnerOrMaster(userId)
           && isValidCategory(incoming(), userId, categoryId)
           && incoming().id == existing().id
           && incoming().ownerId == existing().ownerId
@@ -289,22 +301,22 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'icon', 'color', 'updatedAt'])
           && hasValidWorkspaceParent(userId);
-        allow delete: if isValidId(userId) && isValidId(categoryId) && isOwner(userId) && hasValidWorkspaceParent(userId);
+        allow delete: if isValidId(userId) && isValidId(categoryId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
       }
 
       match /transactions/{txId} {
-        allow get: if isValidId(userId) && isValidId(txId) && isOwner(userId) && hasValidWorkspaceParent(userId);
-        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(txId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
+        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || (isMaster() && existing().ownerId == userId);
         allow create: if isValidId(userId)
           && isValidId(txId)
-          && isOwner(userId)
+          && isOwnerOrMaster(userId)
           && isValidTransaction(incoming(), userId, txId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidWorkspaceParent(userId);
         allow update: if isValidId(userId)
           && isValidId(txId)
-          && isOwner(userId)
+          && isOwnerOrMaster(userId)
           && isValidTransaction(incoming(), userId, txId)
           && incoming().id == existing().id
           && incoming().ownerId == existing().ownerId
@@ -316,36 +328,36 @@ service cloud.firestore {
             (!existing().isTransfer && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'targetType', 'targetId', 'date', 'updatedAt'])) ||
             (existing().isTransfer && incoming().diff(existing()).affectedKeys().hasOnly(['description', 'amount', 'date', 'targetId', 'transferPeerAccountId', 'updatedAt']))
           );
-        allow delete: if isValidId(userId) && isValidId(txId) && isOwner(userId) && hasValidWorkspaceParent(userId);
+        allow delete: if isValidId(userId) && isValidId(txId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
       }
 
       match /attachments/{attachmentId} {
-        allow get: if isValidId(userId) && isValidId(attachmentId) && isOwner(userId) && hasValidWorkspaceParent(userId);
-        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(attachmentId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
+        allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || (isMaster() && existing().ownerId == userId);
         allow create: if isValidId(userId)
           && isValidId(attachmentId)
-          && isOwner(userId)
+          && isOwnerOrMaster(userId)
           && isValidAttachment(incoming(), userId, attachmentId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidWorkspaceParent(userId);
         allow update: if false;
-        allow delete: if isValidId(userId) && isValidId(attachmentId) && isOwner(userId) && hasValidWorkspaceParent(userId);
+        allow delete: if isValidId(userId) && isValidId(attachmentId) && isOwnerOrMaster(userId) && hasValidWorkspaceParent(userId);
 
         match /chunks/{chunkId} {
-          allow get: if isValidId(userId) && isValidId(attachmentId) && isValidId(chunkId) && isOwner(userId) && hasValidAttachmentParent(userId, attachmentId);
-          allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+          allow get: if isValidId(userId) && isValidId(attachmentId) && isValidId(chunkId) && isOwnerOrMaster(userId) && hasValidAttachmentParent(userId, attachmentId);
+          allow list: if (isOwner(userId) && existing().ownerId == request.auth.uid) || (isMaster() && existing().ownerId == userId);
           allow create: if isValidId(userId)
             && isValidId(attachmentId)
             && isValidId(chunkId)
-            && isOwner(userId)
+            && isOwnerOrMaster(userId)
             && isValidAttachmentChunk(incoming(), userId, attachmentId, chunkId)
             && incoming().createdAt == request.time
             && incoming().updatedAt == request.time
             && hasValidWorkspaceParent(userId)
             && hasValidAttachmentParentAfter(userId, attachmentId);
           allow update: if false;
-          allow delete: if isValidId(userId) && isValidId(attachmentId) && isValidId(chunkId) && isOwner(userId) && hasValidAttachmentParent(userId, attachmentId);
+          allow delete: if isValidId(userId) && isValidId(attachmentId) && isValidId(chunkId) && isOwnerOrMaster(userId) && hasValidAttachmentParent(userId, attachmentId);
         }
       }
     }

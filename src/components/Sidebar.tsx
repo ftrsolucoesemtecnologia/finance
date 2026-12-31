@@ -15,6 +15,7 @@ interface SidebarProps {
   userEmail?: string | null;
   userDisplayName?: string | null;
   userPhotoURL?: string | null;
+  isMaster?: boolean;
   onLogout: () => void;
 }
 
@@ -31,6 +32,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   userEmail,
   userDisplayName,
   userPhotoURL,
+  isMaster = false,
   onLogout,
 }) => {
   const navBtnClass = (tab: TabName, isPayables = false) => {
@@ -168,9 +170,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </div>
                 )}
                 <div className="min-w-0">
-                  <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 truncate">
-                    {userDisplayName || 'Conta Google'}
-                  </p>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 truncate">
+                      {userDisplayName || 'Conta Google'}
+                    </p>
+                    {isMaster && (
+                      <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-cyan-100 text-[#081830] dark:bg-cyan-500/20 dark:text-cyan-300">
+                        Master
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">{userEmail}</p>
                 </div>
               </div>

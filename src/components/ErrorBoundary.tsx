@@ -30,7 +30,7 @@ export class ErrorBoundary extends React.Component<
           message =
             'O limite diário gratuito de operações do banco de dados foi atingido. A cota é renovada automaticamente no dia seguinte.';
         } else if (parsed.error.includes('permission') || parsed.error.includes('PERMISSION_DENIED')) {
-          message = 'Sem permissão para acessar estes dados. Verifique se está conectado com sua conta Google autorizada.';
+          message = 'Sem permissão para acessar estes dados. Verifique se está conectado com sua conta Google verificada.';
         } else {
           message = parsed.error;
         }

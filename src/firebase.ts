@@ -17,12 +17,19 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const ALLOWED_EMAIL = 'fernandobatistasena@gmail.com';
+export const MASTER_EMAILS = [
+  'ftrsolucoesemtecnologia@gmail.com',
+  'fernandobatistasena@gmail.com',
+] as const;
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 
-export function isAuthorizedUser(user: User | null): boolean {
+export function isMasterUser(user: User | null): boolean {
   if (!user || !user.email || !user.emailVerified) return false;
-  return user.email.trim().toLowerCase() === ALLOWED_EMAIL;
+  return (MASTER_EMAILS as readonly string[]).includes(user.email.trim().toLowerCase());
+}
+
+export function isAuthorizedUser(user: User | null): boolean {
+  return !!user && !!user.email && user.emailVerified;
 }
 
 export async function signInWithGoogle(): Promise<User> {
