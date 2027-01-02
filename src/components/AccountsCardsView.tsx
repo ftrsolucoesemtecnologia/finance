@@ -40,6 +40,7 @@ interface AccountsCardsViewProps {
   onOpenCardModal: (cardId?: string) => void;
   onDeleteCard: (cardId: string) => void;
   onPayCardInvoice: (invoice: CardInvoiceSummary) => void;
+  onOpenCardInvoiceModal: (cardId: string, year: number, month: number) => void;
 }
 
 export const AccountsCardsView: React.FC<AccountsCardsViewProps> = ({
@@ -53,6 +54,7 @@ export const AccountsCardsView: React.FC<AccountsCardsViewProps> = ({
   onOpenCardModal,
   onDeleteCard,
   onPayCardInvoice,
+  onOpenCardInvoiceModal,
 }) => {
   return (
     <section id="tab-accounts" className="tab-content space-y-6">
@@ -302,24 +304,32 @@ export const AccountsCardsView: React.FC<AccountsCardsViewProps> = ({
                         </div>
                       )}
 
-                      {stats.monthSummary && (
-                        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                          {stats.isMonthPaid ? (
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 text-xs font-semibold">
-                              <i className="fa-solid fa-circle-check"></i> Fatura Paga
+                      <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenCardInvoiceModal(card.id, selectedYear, selectedMonth)}
+                          className="flex-1 min-w-[120px] px-3 py-2 rounded-xl bg-violet-50 hover:bg-violet-100 dark:bg-violet-500/15 dark:hover:bg-violet-500/25 text-violet-700 dark:text-violet-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <i className="fa-solid fa-file-invoice-dollar"></i> Ver Fatura
+                        </button>
+
+                        {stats.monthSummary && (
+                          stats.isMonthPaid ? (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 text-xs font-semibold shrink-0">
+                              <i className="fa-solid fa-circle-check"></i> Paga
                             </span>
                           ) : (
                             <button
                               type="button"
                               onClick={() => onPayCardInvoice(stats.monthSummary!)}
-                              className="w-full px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+                              className="flex-1 min-w-[140px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
                             >
-                              <i className="fa-solid fa-check-double"></i> Pagar Fatura (
+                              <i className="fa-solid fa-check-double"></i> Pagar (
                               {formatBRL(stats.monthRemainingTotal)})
                             </button>
-                          )}
-                        </div>
-                      )}
+                          )
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>

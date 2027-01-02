@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   auth,
@@ -97,6 +97,7 @@ import { CategoriesView } from './components/CategoriesView';
 import { ReportsView } from './components/ReportsView';
 import { BackupView } from './components/BackupView';
 import { AttachmentsModal, AttachmentsModalTarget } from './components/AttachmentsModal';
+import { CardInvoiceModal } from './components/CardInvoiceModal';
 import {
   AccountModal,
   CardModal,
@@ -160,6 +161,12 @@ export default function App() {
   });
   const [payBillTx, setPayBillTx] = useState<Transaction | null>(null);
   const [payCardInvoice, setPayCardInvoice] = useState<CardInvoiceSummary | null>(null);
+  const [cardInvoiceModalState, setCardInvoiceModalState] = useState<{
+    isOpen: boolean;
+    cardId: string;
+    year: number;
+    month: number;
+  } | null>(null);
   const [attachmentsTarget, setAttachmentsTarget] = useState<AttachmentsModalTarget | null>(null);
   const [accountModalState, setAccountModalState] = useState<{ isOpen: boolean; account: Account | null }>({
     isOpen: false,
@@ -214,6 +221,29 @@ export default function App() {
     }
     localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'light');
   }, [isDark]);
+
+  // Auto-advance selected month/year on real month rollover when returning to the tab
+  const lastRealMonthKeyRef = useRef<string>(
+    `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+  );
+  useEffect(() => {
+    const syncMonthRollover = () => {
+      if (document.visibilityState === 'hidden') return;
+      const current = new Date();
+      const nextKey = `${current.getFullYear()}-${String(current.getMonth() + 1).padStart(2, '0')}`;
+      if (nextKey !== lastRealMonthKeyRef.current) {
+        lastRealMonthKeyRef.current = nextKey;
+        setSelectedMonth(current.getMonth());
+        setSelectedYear(current.getFullYear());
+      }
+    };
+    document.addEventListener('visibilitychange', syncMonthRollover);
+    window.addEventListener('focus', syncMonthRollover);
+    return () => {
+      document.removeEventListener('visibilitychange', syncMonthRollover);
+      window.removeEventListener('focus', syncMonthRollover);
+    };
+  }, []);
 
   // Listen to Firebase Auth state & complete redirect sign-in if returning from Google
   useEffect(() => {
@@ -1300,10 +1330,17 @@ export default function App() {
               attachments={attachments}
               selectedMonth={selectedMonth}
               selectedYear={selectedYear}
+              onChangeMonth={setSelectedMonth}
+              onChangeYear={setSelectedYear}
+              onPrevMonth={handlePrevMonth}
+              onNextMonth={handleNextMonth}
               onAddPayable={() => setTxModalConfig({ isOpen: true, txId: null, isPayableMode: true })}
               onDeleteAllOpen={handleDeleteAllOpenPayables}
               onOpenPayBill={handleOpenPayBill}
               onOpenPayCardInvoice={handleOpenPayCardInvoice}
+              onOpenCardInvoiceModal={(cardId, year, month) =>
+                setCardInvoiceModalState({ isOpen: true, cardId, year, month })
+              }
               onOpenAttachments={setAttachmentsTarget}
               onReversePayment={handleReversePayment}
               onReverseCardInvoice={handleReverseCardInvoice}
@@ -1336,6 +1373,9 @@ export default function App() {
               }}
               onDeleteCard={handleDeleteCard}
               onPayCardInvoice={handleOpenPayCardInvoice}
+              onOpenCardInvoiceModal={(cardId, year, month) =>
+                setCardInvoiceModalState({ isOpen: true, cardId, year, month })
+              }
             />
           )}
 
@@ -1413,6 +1453,29 @@ export default function App() {
       </div>
 
       {/* Modais */}
+      <CardInvoiceModal
+        isOpen={!!cardInvoiceModalState?.isOpen}
+        cardId={cardInvoiceModalState?.cardId || null}
+        year={cardInvoiceModalState?.year ?? selectedYear}
+        month={cardInvoiceModalState?.month ?? selectedMonth}
+        appState={appState}
+        attachments={attachments}
+        onChangePeriod={(nextYear, nextMonth) =>
+          setCardInvoiceModalState((prev) =>
+            prev ? { ...prev, year: nextYear, month: nextMonth } : null
+          )
+        }
+        onClose={() => setCardInvoiceModalState(null)}
+        onAddExpenseForCard={(cardId) =>
+          setTxModalConfig({ isOpen: true, txId: null, fixedType: 'expense', presetCardId: cardId })
+        }
+        onEditTransaction={(txId) => setTxModalConfig({ isOpen: true, txId })}
+        onDeleteTransaction={handleDeleteTransaction}
+        onOpenPayCardInvoice={handleOpenPayCardInvoice}
+        onReverseCardInvoice={handleReverseCardInvoice}
+        onOpenAttachments={setAttachmentsTarget}
+      />
+
       <TransactionModal
         config={txModalConfig}
         appState={appState}

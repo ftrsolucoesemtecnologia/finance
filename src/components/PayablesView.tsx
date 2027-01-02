@@ -1,14 +1,15 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AppState, PayableAttachmentMeta, Transaction } from '../types';
 import { getCardInvoiceAttachmentKey } from '../utils/attachments';
 import {
   CardInvoiceSummary,
   formatBRL,
+  formatCycleRangeBR,
   formatDateBR,
   getCardInvoiceSummaries,
   getTargetName,
-  getTransactionsForMonth,
   isCardInvoiceSettlementTx,
+  MONTH_NAMES_FULL,
   toISODate,
 } from '../utils/finance';
 import { AttachmentsModalTarget } from './AttachmentsModal';
@@ -18,10 +19,15 @@ interface PayablesViewProps {
   attachments: PayableAttachmentMeta[];
   selectedMonth: number;
   selectedYear: number;
+  onChangeMonth: (month: number) => void;
+  onChangeYear: (year: number) => void;
+  onPrevMonth: () => void;
+  onNextMonth: () => void;
   onAddPayable: () => void;
   onDeleteAllOpen: () => void;
   onOpenPayBill: (txId: string) => void;
   onOpenPayCardInvoice: (invoice: CardInvoiceSummary) => void;
+  onOpenCardInvoiceModal: (cardId: string, year: number, month: number) => void;
   onOpenAttachments: (target: AttachmentsModalTarget) => void;
   onReversePayment: (txId: string) => void;
   onReverseCardInvoice: (invoice: CardInvoiceSummary) => void;
@@ -36,6 +42,7 @@ type PayableRow =
       date: string;
       status: 'paid' | 'pending';
       amount: number;
+      isPriorMonthOverdue: boolean;
       tx: Transaction;
     }
   | {
@@ -44,62 +51,97 @@ type PayableRow =
       date: string;
       status: 'paid' | 'pending';
       amount: number;
+      isPriorMonthOverdue: boolean;
       invoice: CardInvoiceSummary;
     };
+
+function monthKey(year: number, month: number): number {
+  return year * 12 + month;
+}
+
+function getTxYearMonth(isoDate: string): { year: number; month: number; day: number } | null {
+  if (!isoDate || !isoDate.includes('-')) return null;
+  const [yStr, mStr, dStr] = isoDate.split('-');
+  const year = parseInt(yStr, 10);
+  const month = parseInt(mStr, 10) - 1;
+  const day = parseInt(dStr, 10);
+  if (Number.isNaN(year) || Number.isNaN(month) || Number.isNaN(day)) return null;
+  return { year, month, day };
+}
 
 export const PayablesView: React.FC<PayablesViewProps> = ({
   appState,
   attachments,
   selectedMonth,
   selectedYear,
+  onChangeMonth,
+  onChangeYear,
+  onPrevMonth,
+  onNextMonth,
   onAddPayable,
   onDeleteAllOpen,
   onOpenPayBill,
   onOpenPayCardInvoice,
+  onOpenCardInvoiceModal,
   onOpenAttachments,
   onReversePayment,
   onReverseCardInvoice,
   onEditTransaction,
   onDeleteTransaction,
 }) => {
-  const attachmentsByRef = new Map<string, PayableAttachmentMeta[]>();
-  attachments.forEach((att) => {
-    const list = attachmentsByRef.get(att.transactionId) || [];
-    list.push(att);
-    attachmentsByRef.set(att.transactionId, list);
-  });
+  const attachmentsByRef = useMemo(() => {
+    const map = new Map<string, PayableAttachmentMeta[]>();
+    attachments.forEach((att) => {
+      const list = map.get(att.transactionId) || [];
+      list.push(att);
+      map.set(att.transactionId, list);
+    });
+    return map;
+  }, [attachments]);
+
+  const [selectedDay, setSelectedDay] = useState<number | null>(null);
   const [allPeriods, setAllPeriods] = useState(false);
+  const [includeOverdue, setIncludeOverdue] = useState(true);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [accountOrCardFilter, setAccountOrCardFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('pending');
   const [urgencyFilter, setUrgencyFilter] = useState('all');
 
-  const todayStr = toISODate(new Date());
-  const pendingCountTotal = appState.transactions.filter(
-    (tx) =>
-      tx.type === 'expense' &&
-      !tx.isTransfer &&
-      tx.targetType !== 'card' &&
-      !isCardInvoiceSettlementTx(tx) &&
-      tx.status === 'pending'
-  ).length;
+  const nowDate = new Date();
+  const realMonth = nowDate.getMonth();
+  const realYear = nowDate.getFullYear();
+  const todayStr = toISODate(nowDate);
+  const currentPeriodKey = monthKey(selectedYear, selectedMonth);
+  const realPeriodKey = monthKey(realYear, realMonth);
+  const daysInSelectedMonth = new Date(selectedYear, selectedMonth + 1, 0).getDate();
 
-  // 1. Contas avulsas / boletos / contas bancárias (não-cartão)
-  const periodAccountExpenses = (
-    allPeriods
-      ? appState.transactions
-      : getTransactionsForMonth(appState.transactions, selectedMonth, selectedYear)
-  ).filter(
-    (tx) =>
-      tx.type === 'expense' &&
-      tx.targetType !== 'card' &&
-      !tx.isInstallmentParent &&
-      !tx.isTransfer &&
-      !isCardInvoiceSettlementTx(tx)
-  );
+  useEffect(() => {
+    if (selectedDay !== null && selectedDay > daysInSelectedMonth) {
+      setSelectedDay(daysInSelectedMonth);
+    }
+  }, [daysInSelectedMonth, selectedDay]);
 
-  const scopedAccountExpenses = periodAccountExpenses.filter((tx) => {
+  const isViewingDifferentPeriod =
+    selectedMonth !== realMonth || selectedYear !== realYear || selectedDay !== null || allPeriods;
+
+  const yearOptions = useMemo(() => {
+    const minY = Math.min(realYear, selectedYear) - 2;
+    const maxY = Math.max(realYear, selectedYear) + 3;
+    const list: number[] = [];
+    for (let y = minY; y <= maxY; y++) list.push(y);
+    return list;
+  }, [realYear, selectedYear]);
+
+  const exactDateFilter =
+    !allPeriods && selectedDay !== null
+      ? `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}-${String(selectedDay).padStart(2, '0')}`
+      : null;
+
+  const isIncludeOverdueDisabled = selectedDay !== null || allPeriods || statusFilter === 'paid';
+  const effectiveIncludeOverdue = includeOverdue && !isIncludeOverdueDisabled;
+
+  const matchesCategoryAndAccountForTx = (tx: Transaction) => {
     if (categoryFilter === '__card_invoice__') return false;
     if (categoryFilter !== 'all' && tx.categoryId !== categoryFilter) return false;
     if (accountOrCardFilter !== 'all') {
@@ -107,12 +149,9 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
       if (tx.targetType !== tType || tx.targetId !== tId) return false;
     }
     return true;
-  });
+  };
 
-  // 2. Faturas consolidadas de Cartão de Crédito (1 lançamento por cartão por mês)
-  const allCardInvoices = getCardInvoiceSummaries(appState.cards, appState.transactions, todayStr);
-  const scopedCardInvoices = allCardInvoices.filter((inv) => {
-    if (!allPeriods && (inv.month !== selectedMonth || inv.year !== selectedYear)) return false;
+  const matchesCategoryAndAccountForInvoice = (inv: CardInvoiceSummary) => {
     if (categoryFilter !== 'all' && categoryFilter !== '__card_invoice__') return false;
     if (accountOrCardFilter !== 'all') {
       const [tType, tId] = accountOrCardFilter.split(':');
@@ -123,23 +162,113 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
       }
     }
     return true;
-  });
+  };
+
+  const pendingCountTotal = appState.transactions.filter(
+    (tx) =>
+      tx.type === 'expense' &&
+      !tx.isTransfer &&
+      tx.targetType !== 'card' &&
+      !isCardInvoiceSettlementTx(tx) &&
+      tx.status === 'pending'
+  ).length;
+
+  // Base lists
+  const allAccountExpenses = useMemo(
+    () =>
+      appState.transactions.filter(
+        (tx) =>
+          tx.type === 'expense' &&
+          tx.targetType !== 'card' &&
+          !tx.isInstallmentParent &&
+          !tx.isTransfer &&
+          !isCardInvoiceSettlementTx(tx)
+      ),
+    [appState.transactions]
+  );
+
+  const allCardInvoices = useMemo(
+    () => getCardInvoiceSummaries(appState.cards, appState.transactions, todayStr),
+    [appState.cards, appState.transactions, todayStr]
+  );
+
+  // Prior-month overdue count (pending bills & open card invoices strictly before selected month/year)
+  const priorMonthOverdueCount = useMemo(() => {
+    const overdueTxs = allAccountExpenses.filter((tx) => {
+      if (tx.status !== 'pending') return false;
+      const ym = getTxYearMonth(tx.date);
+      if (!ym) return false;
+      if (monthKey(ym.year, ym.month) >= currentPeriodKey) return false;
+      return matchesCategoryAndAccountForTx(tx);
+    }).length;
+
+    const overdueInvs = allCardInvoices.filter((inv) => {
+      if (inv.isPaid) return false;
+      if (monthKey(inv.year, inv.month) >= currentPeriodKey) return false;
+      return matchesCategoryAndAccountForInvoice(inv);
+    }).length;
+
+    return overdueTxs + overdueInvs;
+  }, [allAccountExpenses, allCardInvoices, currentPeriodKey, categoryFilter, accountOrCardFilter]);
+
+  // 1. Contas avulsas / boletos / contas bancárias (não-cartão) no escopo
+  const scopedAccountExpenses = allAccountExpenses
+    .filter((tx) => matchesCategoryAndAccountForTx(tx))
+    .map((tx) => {
+      const ym = getTxYearMonth(tx.date);
+      const txKey = ym ? monthKey(ym.year, ym.month) : -1;
+      const isInSelectedMonth = txKey === currentPeriodKey;
+      const isPriorOverdue = tx.status === 'pending' && txKey !== -1 && txKey < currentPeriodKey;
+
+      let include = false;
+      if (allPeriods) {
+        include = true;
+      } else if (exactDateFilter) {
+        include = tx.date === exactDateFilter;
+      } else {
+        include = isInSelectedMonth || (effectiveIncludeOverdue && isPriorOverdue);
+      }
+      return { tx, include, isPriorOverdue };
+    })
+    .filter((item) => item.include);
+
+  // 2. Faturas consolidadas de Cartão de Crédito no escopo
+  const scopedCardInvoices = allCardInvoices
+    .filter((inv) => matchesCategoryAndAccountForInvoice(inv))
+    .map((invoice) => {
+      const invKey = monthKey(invoice.year, invoice.month);
+      const isInSelectedMonth = invKey === currentPeriodKey;
+      const isPriorOverdue = !invoice.isPaid && invKey < currentPeriodKey;
+
+      let include = false;
+      if (allPeriods) {
+        include = true;
+      } else if (exactDateFilter) {
+        include = invoice.dueDate === exactDateFilter;
+      } else {
+        include = isInSelectedMonth || (effectiveIncludeOverdue && isPriorOverdue);
+      }
+      return { invoice, include, isPriorOverdue };
+    })
+    .filter((item) => item.include);
 
   const allRowsInScope: PayableRow[] = [
-    ...scopedAccountExpenses.map((tx) => ({
+    ...scopedAccountExpenses.map(({ tx, isPriorOverdue }) => ({
       kind: 'tx' as const,
       key: `tx_${tx.id}`,
       date: tx.date,
       status: tx.status,
       amount: Number(tx.amount),
+      isPriorMonthOverdue: isPriorOverdue && !allPeriods && !exactDateFilter,
       tx,
     })),
-    ...scopedCardInvoices.map((invoice) => ({
+    ...scopedCardInvoices.map(({ invoice, isPriorOverdue }) => ({
       kind: 'card-invoice' as const,
       key: `inv_${invoice.key}`,
       date: invoice.dueDate,
       status: invoice.isPaid ? ('paid' as const) : ('pending' as const),
       amount: invoice.isPaid ? invoice.grossTotal : invoice.remainingAmount,
+      isPriorMonthOverdue: isPriorOverdue && !allPeriods && !exactDateFilter,
       invoice,
     })),
   ];
@@ -148,6 +277,7 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
   let openCount = 0;
   let overdueTotal = 0;
   let overdueCount = 0;
+  let priorMonthOverdueIncludedCount = 0;
   let upcomingTotal = 0;
   let upcomingCount = 0;
   let paidTotal = 0;
@@ -160,6 +290,9 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
       if (row.date <= todayStr) {
         overdueTotal += row.amount;
         overdueCount++;
+        if (row.isPriorMonthOverdue) {
+          priorMonthOverdueIncludedCount++;
+        }
       } else {
         upcomingTotal += row.amount;
         upcomingCount++;
@@ -196,14 +329,76 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
 
   const filteredSum = filtered.reduce((s, r) => s + r.amount, 0);
 
-  const handleResetFilters = () => {
+  // Smart empty state diagnostics: check open counts in real current month vs other months
+  const openInRealMonthCount = useMemo(() => {
+    const txCount = allAccountExpenses.filter((tx) => {
+      if (tx.status !== 'pending') return false;
+      const ym = getTxYearMonth(tx.date);
+      return ym ? monthKey(ym.year, ym.month) === realPeriodKey : false;
+    }).length;
+    const invCount = allCardInvoices.filter(
+      (inv) => !inv.isPaid && monthKey(inv.year, inv.month) === realPeriodKey
+    ).length;
+    return txCount + invCount;
+  }, [allAccountExpenses, allCardInvoices, realPeriodKey]);
+
+  const openInOtherMonthsCount = useMemo(() => {
+    const txCount = allAccountExpenses.filter((tx) => {
+      if (tx.status !== 'pending') return false;
+      const ym = getTxYearMonth(tx.date);
+      return ym ? monthKey(ym.year, ym.month) !== realPeriodKey : false;
+    }).length;
+    const invCount = allCardInvoices.filter(
+      (inv) => !inv.isPaid && monthKey(inv.year, inv.month) !== realPeriodKey
+    ).length;
+    return txCount + invCount;
+  }, [allAccountExpenses, allCardInvoices, realPeriodKey]);
+
+  const handleGoToCurrentMonth = () => {
+    onChangeYear(realYear);
+    onChangeMonth(realMonth);
+    setSelectedDay(null);
     setAllPeriods(false);
+  };
+
+  const handleQuickPrev = () => {
+    if (selectedDay !== null) {
+      const prev = new Date(selectedYear, selectedMonth, selectedDay - 1);
+      onChangeYear(prev.getFullYear());
+      onChangeMonth(prev.getMonth());
+      setSelectedDay(prev.getDate());
+      setAllPeriods(false);
+    } else {
+      setAllPeriods(false);
+      onPrevMonth();
+    }
+  };
+
+  const handleQuickNext = () => {
+    if (selectedDay !== null) {
+      const next = new Date(selectedYear, selectedMonth, selectedDay + 1);
+      onChangeYear(next.getFullYear());
+      onChangeMonth(next.getMonth());
+      setSelectedDay(next.getDate());
+      setAllPeriods(false);
+    } else {
+      setAllPeriods(false);
+      onNextMonth();
+    }
+  };
+
+  const handleResetFilters = () => {
+    setSelectedDay(null);
+    setAllPeriods(false);
+    setIncludeOverdue(true);
     setSearch('');
     setCategoryFilter('all');
     setAccountOrCardFilter('all');
     setStatusFilter('pending');
     setUrgencyFilter('all');
   };
+
+  const currentMonthShortLabel = `${MONTH_NAMES_FULL[realMonth]}/${realYear}`;
 
   return (
     <section id="tab-payables" className="tab-content space-y-5">
@@ -221,7 +416,7 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
               id="deleteAllOpenPayablesBtn"
               type="button"
               onClick={onDeleteAllOpen}
-              className="px-3.5 py-2 rounded-xl bg-slate-200 hover:bg-rose-600 text-slate-700 hover:text-white dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-rose-600 dark:hover:text-white text-xs sm:text-sm font-semibold flex items-center gap-2 transition-colors shadow-xs"
+              className="px-3.5 py-2 rounded-xl bg-slate-200 hover:bg-rose-600 text-slate-700 hover:text-white dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-rose-600 dark:hover:text-white text-xs sm:text-sm font-semibold flex items-center gap-2 transition-colors shadow-xs cursor-pointer"
             >
               <i className="fa-solid fa-trash-can"></i> Excluir Todas em Aberto
             </button>
@@ -229,13 +424,14 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
           <button
             type="button"
             onClick={onAddPayable}
-            className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-semibold flex items-center gap-2 shadow-xs"
+            className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-semibold flex items-center gap-2 shadow-xs cursor-pointer"
           >
             <i className="fa-solid fa-plus"></i> Nova Conta a Pagar
           </button>
         </div>
       </div>
 
+      {/* 4 KPIs */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs">
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Total em Aberto</span>
@@ -254,6 +450,12 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
           <p id="kpiPayablesOverdueCount" className="text-[11px] text-slate-500 mt-1">
             {overdueCount} conta(s) vencida(s) ou hoje
           </p>
+          {priorMonthOverdueIncludedCount > 0 && (
+            <p className="text-[10px] font-semibold text-rose-600/90 dark:text-rose-400/90 mt-1 flex items-center gap-1">
+              <i className="fa-solid fa-clock-rotate-left text-[9px]"></i>
+              Inclui {priorMonthOverdueIncludedCount} de mês(es) anterior(es)
+            </p>
+          )}
         </div>
         <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs">
           <span className="text-xs font-semibold uppercase tracking-wider text-amber-500">A Vencer (Futuras)</span>
@@ -277,27 +479,143 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
         </div>
       </div>
 
+      {/* Filters & Quick Period Navigation */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h3 className="font-bold text-base text-slate-900 dark:text-white flex items-center gap-2">
-            <i className="fa-solid fa-filter text-brand-500"></i> Filtros de Contas a Pagar
-          </h3>
-          <div className="flex items-center gap-2">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h3 className="font-bold text-base text-slate-900 dark:text-white flex items-center gap-2 mr-1">
+              <i className="fa-solid fa-filter text-brand-500"></i> Filtros de Contas a Pagar
+            </h3>
+
+            {/* Quick selector < Dia | Mês | Ano > */}
+            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80">
+              <button
+                type="button"
+                onClick={handleQuickPrev}
+                title={selectedDay !== null ? 'Dia anterior' : 'Mês anterior'}
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 hover:text-brand-600 transition-colors cursor-pointer"
+              >
+                <i className="fa-solid fa-chevron-left text-[11px]"></i>
+              </button>
+
+              <select
+                aria-label="Filtrar por dia"
+                value={selectedDay === null ? 'all' : String(selectedDay)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSelectedDay(val === 'all' ? null : parseInt(val, 10));
+                  setAllPeriods(false);
+                }}
+                className="px-2 py-1 text-xs font-semibold rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500"
+              >
+                <option value="all">Dia: Todos</option>
+                {Array.from({ length: daysInSelectedMonth }, (_, i) => i + 1).map((d) => (
+                  <option key={d} value={String(d)}>
+                    {String(d).padStart(2, '0')}
+                  </option>
+                ))}
+              </select>
+
+              <span className="text-slate-300 dark:text-slate-600 text-xs select-none">|</span>
+
+              <select
+                aria-label="Selecionar mês"
+                value={selectedMonth}
+                onChange={(e) => {
+                  onChangeMonth(parseInt(e.target.value, 10));
+                  setAllPeriods(false);
+                }}
+                className="px-2 py-1 text-xs font-semibold rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500"
+              >
+                {MONTH_NAMES_FULL.map((name, idx) => (
+                  <option key={name} value={idx}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+
+              <span className="text-slate-300 dark:text-slate-600 text-xs select-none">|</span>
+
+              <select
+                aria-label="Selecionar ano"
+                value={selectedYear}
+                onChange={(e) => {
+                  onChangeYear(parseInt(e.target.value, 10));
+                  setAllPeriods(false);
+                }}
+                className="px-2 py-1 text-xs font-semibold rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500"
+              >
+                {yearOptions.map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={handleQuickNext}
+                title={selectedDay !== null ? 'Próximo dia' : 'Próximo mês'}
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 hover:text-brand-600 transition-colors cursor-pointer"
+              >
+                <i className="fa-solid fa-chevron-right text-[11px]"></i>
+              </button>
+            </div>
+
+            {isViewingDifferentPeriod && (
+              <button
+                type="button"
+                onClick={handleGoToCurrentMonth}
+                className="px-2.5 py-1.5 rounded-lg bg-brand-50 hover:bg-brand-100 dark:bg-brand-500/15 dark:hover:bg-brand-500/25 border border-brand-200 dark:border-brand-500/30 text-brand-700 dark:text-brand-300 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <i className="fa-solid fa-calendar-day text-[11px]"></i>
+                Mês atual ({currentMonthShortLabel})
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              className={`inline-flex items-center gap-2 text-xs font-medium px-3 py-1.5 rounded-lg border transition-colors ${
+                isIncludeOverdueDisabled
+                  ? 'bg-slate-50 dark:bg-slate-800/40 border-slate-200/70 dark:border-slate-700/50 text-slate-400 cursor-not-allowed opacity-60'
+                  : 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200/70 dark:border-rose-800/50 text-rose-700 dark:text-rose-300 cursor-pointer'
+              }`}
+            >
+              <input
+                type="checkbox"
+                id="payablesIncludeOverdue"
+                checked={effectiveIncludeOverdue}
+                disabled={isIncludeOverdueDisabled}
+                onChange={(e) => setIncludeOverdue(e.target.checked)}
+                className="rounded text-rose-600 focus:ring-rose-500"
+              />
+              <span>
+                Incluir atrasadas
+                {priorMonthOverdueCount > 0 ? ` (${priorMonthOverdueCount})` : ''}
+              </span>
+            </label>
+
             <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-lg">
               <input
                 type="checkbox"
                 id="payablesAllPeriods"
                 checked={allPeriods}
-                onChange={(e) => setAllPeriods(e.target.checked)}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setAllPeriods(checked);
+                  if (checked) setSelectedDay(null);
+                }}
                 className="rounded text-brand-600 focus:ring-brand-500"
               />
               <span>Mostrar todos os meses</span>
             </label>
+
             <button
               id="resetPayablesFiltersBtn"
               type="button"
               onClick={handleResetFilters}
-              className="text-xs font-semibold text-slate-500 hover:text-brand-600 px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="text-xs font-semibold text-slate-500 hover:text-brand-600 px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             >
               Limpar filtros
             </button>
@@ -389,6 +707,7 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
         </div>
       </div>
 
+      {/* Table */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -426,6 +745,11 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
                         }`}
                       >
                         {formatDateBR(inv.dueDate)}
+                        {row.isPriorMonthOverdue && (
+                          <span className="block text-[9px] font-semibold text-rose-500 mt-0.5">
+                            Mês anterior
+                          </span>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
                         {isPaid ? (
@@ -447,18 +771,25 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
                         )}
                       </td>
                       <td className="py-3.5 px-4">
-                        <div className="font-semibold text-slate-900 dark:text-white">
-                          Fatura Cartão de Crédito {inv.card.name}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 mt-0.5">
-                          <span className="text-[10px] text-violet-600 dark:text-violet-400 font-medium">
+                        <button
+                          type="button"
+                          onClick={() => onOpenCardInvoiceModal(inv.card.id, inv.year, inv.month)}
+                          className="text-left group cursor-pointer"
+                        >
+                          <div className="font-semibold text-slate-900 dark:text-white group-hover:text-brand-600 dark:group-hover:text-brand-400 transition-colors">
+                            Fatura Cartão de Crédito {inv.card.name}
+                          </div>
+                          <div className="text-[10px] text-violet-600 dark:text-violet-400 font-medium mt-0.5 group-hover:underline">
                             <i className="fa-solid fa-file-invoice-dollar mr-1"></i>
-                            Fatura {inv.monthLabel} • {inv.itemsCount} lançamento(s) •{' '}
+                            Fatura {inv.monthLabel} ({formatCycleRangeBR(inv.cycleStartDate, inv.cycleEndDate)}) •{' '}
+                            {inv.itemsCount} lançamento(s) •{' '}
                             {inv.isClosed
                               ? 'Fechada'
                               : `Fecha dia ${String(inv.card.closingDay).padStart(2, '0')}`}
-                          </span>
-                          {invAtts.length > 0 && (
+                          </div>
+                        </button>
+                        {invAtts.length > 0 && (
+                          <div className="mt-1">
                             <button
                               type="button"
                               onClick={() =>
@@ -470,13 +801,13 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
                                   date: inv.dueDate,
                                 })
                               }
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-brand-50 hover:bg-brand-100 dark:bg-brand-500/15 text-brand-600 dark:text-brand-300 text-[10px] font-semibold transition-colors"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-brand-50 hover:bg-brand-100 dark:bg-brand-500/15 text-brand-600 dark:text-brand-300 text-[10px] font-semibold transition-colors cursor-pointer"
                             >
                               <i className="fa-solid fa-paperclip text-[9px]"></i>
                               {invAtts.length} anexo(s)
                             </button>
-                          )}
-                        </div>
+                          </div>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
                         <span
@@ -503,12 +834,20 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap text-center">
                         <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onOpenCardInvoiceModal(inv.card.id, inv.year, inv.month)}
+                            title="Ver fatura completa do cartão"
+                            className="p-2 rounded-lg text-slate-500 hover:text-violet-600 hover:bg-violet-50 dark:hover:bg-violet-500/15 transition-colors cursor-pointer"
+                          >
+                            <i className="fa-solid fa-eye text-xs"></i>
+                          </button>
                           {isPaid ? (
                             <button
                               type="button"
                               onClick={() => onReverseCardInvoice(inv)}
                               title="Estornar pagamento da fatura"
-                              className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-semibold transition-colors inline-flex items-center gap-1 shadow-xs"
+                              className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-semibold transition-colors inline-flex items-center gap-1 shadow-xs cursor-pointer"
                             >
                               <i className="fa-solid fa-rotate-left"></i> Estornar
                             </button>
@@ -517,7 +856,7 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
                               type="button"
                               onClick={() => onOpenPayCardInvoice(inv)}
                               title="Dar baixa na fatura escolhendo a conta pagadora"
-                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition-colors inline-flex items-center gap-1 shadow-xs"
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition-colors inline-flex items-center gap-1 shadow-xs cursor-pointer"
                             >
                               <i className="fa-solid fa-check"></i> Pagar
                             </button>
@@ -538,7 +877,7 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
                                 ? `Ver ou adicionar anexos (${invAtts.length})`
                                 : 'Anexar PDF da fatura ou comprovante'
                             }
-                            className={`relative p-2 rounded-lg transition-colors ${
+                            className={`relative p-2 rounded-lg transition-colors cursor-pointer ${
                               invAtts.length > 0
                                 ? 'text-brand-600 bg-brand-50 hover:bg-brand-100 dark:text-brand-300 dark:bg-brand-500/15 dark:hover:bg-brand-500/25'
                                 : 'text-slate-500 hover:text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-500/10'
@@ -574,6 +913,11 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
                       }`}
                     >
                       {formatDateBR(tx.date)}
+                      {row.isPriorMonthOverdue && (
+                        <span className="block text-[9px] font-semibold text-rose-500 mt-0.5">
+                          Mês anterior
+                        </span>
+                      )}
                     </td>
                     <td className="py-3.5 px-4 whitespace-nowrap">
                       {isPaid ? (
@@ -616,7 +960,7 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
                                   date: tx.date,
                                 })
                               }
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-brand-50 hover:bg-brand-100 dark:bg-brand-500/15 text-brand-600 dark:text-brand-300 text-[10px] font-semibold transition-colors"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-brand-50 hover:bg-brand-100 dark:bg-brand-500/15 text-brand-600 dark:text-brand-300 text-[10px] font-semibold transition-colors cursor-pointer"
                             >
                               <i className="fa-solid fa-paperclip text-[9px]"></i>
                               {txAtts.length} anexo(s)
@@ -650,7 +994,7 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
                             type="button"
                             onClick={() => onReversePayment(tx.id)}
                             title="Estornar pagamento (voltar para Pendente)"
-                            className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-semibold transition-colors inline-flex items-center gap-1 shadow-xs"
+                            className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-semibold transition-colors inline-flex items-center gap-1 shadow-xs cursor-pointer"
                           >
                             <i className="fa-solid fa-rotate-left"></i> Estornar
                           </button>
@@ -659,7 +1003,7 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
                             type="button"
                             onClick={() => onOpenPayBill(tx.id)}
                             title="Dar baixa e escolher conta pagadora"
-                            className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition-colors inline-flex items-center gap-1 shadow-xs"
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold transition-colors inline-flex items-center gap-1 shadow-xs cursor-pointer"
                           >
                             <i className="fa-solid fa-check"></i> Pagar
                           </button>
@@ -680,7 +1024,7 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
                               ? `Ver ou adicionar anexos (${txAtts.length})`
                               : 'Anexar PDF da conta ou comprovante'
                           }
-                          className={`relative p-2 rounded-lg transition-colors ${
+                          className={`relative p-2 rounded-lg transition-colors cursor-pointer ${
                             txAtts.length > 0
                               ? 'text-brand-600 bg-brand-50 hover:bg-brand-100 dark:text-brand-300 dark:bg-brand-500/15 dark:hover:bg-brand-500/25'
                               : 'text-slate-500 hover:text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-500/10'
@@ -697,7 +1041,7 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
                           type="button"
                           onClick={() => onEditTransaction(tx.id)}
                           title="Editar"
-                          className="p-2 rounded-lg text-slate-500 hover:text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-500/10 transition-colors"
+                          className="p-2 rounded-lg text-slate-500 hover:text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-500/10 transition-colors cursor-pointer"
                         >
                           <i className="fa-solid fa-pen text-xs"></i>
                         </button>
@@ -705,7 +1049,7 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
                           type="button"
                           onClick={() => onDeleteTransaction(tx.id)}
                           title="Excluir"
-                          className="p-2 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors"
+                          className="p-2 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer"
                         >
                           <i className="fa-solid fa-trash text-xs"></i>
                         </button>
@@ -718,20 +1062,56 @@ export const PayablesView: React.FC<PayablesViewProps> = ({
           </table>
         </div>
 
+        {/* Smart empty state */}
         {filtered.length === 0 && (
-          <div id="emptyPayablesState" className="py-12 text-center px-4">
-            <div className="w-14 h-14 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 flex items-center justify-center mx-auto mb-3 text-xl">
+          <div id="emptyPayablesState" className="py-12 text-center px-4 space-y-3">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-500 flex items-center justify-center mx-auto text-xl">
               <i className="fa-solid fa-check-double"></i>
             </div>
-            <h3 className="font-semibold text-slate-800 dark:text-slate-200">Nenhuma conta encontrada neste filtro</h3>
-            <p className="text-xs text-slate-500 mt-1 mb-4">Altere o filtro de situação ou cadastre uma nova conta a pagar.</p>
-            <button
-              type="button"
-              onClick={onAddPayable}
-              className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
-            >
-              + Nova Conta a Pagar
-            </button>
+            <div>
+              <h3 className="font-semibold text-slate-800 dark:text-slate-200">
+                Nenhuma conta encontrada neste filtro
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
+                {openInRealMonthCount > 0 && openInOtherMonthsCount > 0
+                  ? `Existem ${openInRealMonthCount} conta(s) em aberto em ${currentMonthShortLabel} e ${openInOtherMonthsCount} em outros meses.`
+                  : openInRealMonthCount > 0
+                  ? `Existem ${openInRealMonthCount} conta(s) em aberto em ${currentMonthShortLabel}.`
+                  : openInOtherMonthsCount > 0
+                  ? `Existem ${openInOtherMonthsCount} conta(s) em aberto em outros meses.`
+                  : 'Altere os filtros acima ou cadastre uma nova conta a pagar.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {isViewingDifferentPeriod && (
+                <button
+                  type="button"
+                  onClick={handleGoToCurrentMonth}
+                  className="px-3.5 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                >
+                  <i className="fa-solid fa-calendar-day"></i> Ir para {currentMonthShortLabel}
+                </button>
+              )}
+              {!allPeriods && (openInOtherMonthsCount > 0 || openInRealMonthCount > 0) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAllPeriods(true);
+                    setSelectedDay(null);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <i className="fa-solid fa-layer-group"></i> Mostrar todos os meses
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onAddPayable}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <i className="fa-solid fa-plus"></i> Nova Conta a Pagar
+              </button>
+            </div>
           </div>
         )}
       </div>

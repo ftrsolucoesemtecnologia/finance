@@ -193,6 +193,8 @@ export interface CardInvoiceSummary {
   monthLabel: string;
   dueDate: string;
   closingDate: string;
+  cycleStartDate: string;
+  cycleEndDate: string;
   isClosed: boolean;
   items: Transaction[];
   itemsCount: number;
@@ -201,6 +203,58 @@ export interface CardInvoiceSummary {
   remainingAmount: number;
   isPaid: boolean;
   settlementTxs: Transaction[];
+}
+
+function addDaysISO(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return toISODate(new Date(y, (m || 1) - 1, (d || 1) + days));
+}
+
+export function getCardInvoiceCycle(
+  card: Pick<CreditCard, 'closingDay' | 'dueDay'>,
+  year: number,
+  month: number,
+  todayISO = toISODate(new Date())
+): {
+  dueDate: string;
+  closingDate: string;
+  cycleStartDate: string;
+  cycleEndDate: string;
+  monthLabel: string;
+  isClosed: boolean;
+} {
+  const closingDay = card.closingDay || 10;
+  const dueDay = card.dueDay || 15;
+  const dueDate = buildClampedISODate(year, month, dueDay);
+  const closingOffset = dueDay < closingDay ? -1 : 0;
+  const closingDate = buildClampedISODate(year, month + closingOffset, closingDay);
+  const prevClosingDate = buildClampedISODate(year, month + closingOffset - 1, closingDay);
+  const cycleStartDate = addDaysISO(prevClosingDate, 1);
+
+  return {
+    dueDate,
+    closingDate,
+    cycleStartDate,
+    cycleEndDate: closingDate,
+    monthLabel: `${String(month + 1).padStart(2, '0')}/${year}`,
+    isClosed: todayISO > closingDate,
+  };
+}
+
+export function formatCycleRangeBR(startISO: string, endISO: string): string {
+  const s = formatDateBR(startISO).slice(0, 5);
+  const e = formatDateBR(endISO).slice(0, 5);
+  return `${s} a ${e}`;
+}
+
+export function getOriginalPurchaseDate(tx: Transaction, allTransactions: Transaction[]): string {
+  if (tx.isInstallmentChild && tx.installmentGroupId) {
+    const parent = allTransactions.find(
+      (t) => t.installmentGroupId === tx.installmentGroupId && t.isInstallmentParent
+    );
+    if (parent?.date) return parent.date;
+  }
+  return tx.date;
 }
 
 export function getCardInvoiceSummaries(
@@ -288,23 +342,19 @@ export function getCardInvoiceSummaries(
 
     const remainingAmount = Math.max(0, Number((grossTotal - settledAmount).toFixed(2)));
     const isPaid = bucket.settlementTxs.length > 0 && remainingAmount <= 0.01;
-    const dueDate = buildClampedISODate(bucket.year, bucket.month, bucket.card.dueDay || 15);
-    const closingOffset = bucket.card.dueDay < bucket.card.closingDay ? -1 : 0;
-    const closingDate = buildClampedISODate(
-      bucket.year,
-      bucket.month + closingOffset,
-      bucket.card.closingDay || 10
-    );
+    const cycle = getCardInvoiceCycle(bucket.card, bucket.year, bucket.month, todayISO);
 
     summaries.push({
       key,
       card: bucket.card,
       year: bucket.year,
       month: bucket.month,
-      monthLabel: `${String(bucket.month + 1).padStart(2, '0')}/${bucket.year}`,
-      dueDate,
-      closingDate,
-      isClosed: todayISO > closingDate,
+      monthLabel: cycle.monthLabel,
+      dueDate: cycle.dueDate,
+      closingDate: cycle.closingDate,
+      cycleStartDate: cycle.cycleStartDate,
+      cycleEndDate: cycle.cycleEndDate,
+      isClosed: cycle.isClosed,
       items: bucket.items,
       itemsCount: bucket.items.length,
       grossTotal,
@@ -340,11 +390,7 @@ export function getCardStats(
     if (summary.month === month && summary.year === year) {
       monthSummary = summary;
     }
-    const hasPendingChildren = summary.items.some((tx) => tx.status === 'pending');
-    if (
-      !summary.isPaid &&
-      (hasPendingChildren || summary.year > year || (summary.year === year && summary.month >= month))
-    ) {
+    if (!summary.isPaid) {
       totalUsed += summary.remainingAmount;
     }
   });

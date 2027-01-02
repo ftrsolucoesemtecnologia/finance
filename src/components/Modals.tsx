@@ -41,6 +41,7 @@ export interface TransactionModalConfig {
   fixedType?: TransactionType;
   isPayableMode?: boolean;
   isTransferMode?: boolean;
+  presetCardId?: string;
 }
 
 export type TransactionSaveAction =
@@ -177,7 +178,11 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setDate(toISODate(new Date()));
       setStatus('paid');
       setCategoryId(getDefaultCategory('expense'));
-      setTargetRaw(getDefaultTarget('expense'));
+      if (config.presetCardId && appState.cards.some((c) => c.id === config.presetCardId)) {
+        setTargetRaw(`card:${config.presetCardId}`);
+      } else {
+        setTargetRaw(getDefaultTarget('expense'));
+      }
     }
   }, [config, appState.transactions, appState.accounts, appState.cards, appState.categories]);
 
